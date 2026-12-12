@@ -1,0 +1,731 @@
+/**
+ * Rapier physics for Neon Lanes.
+ *
+ * One world: a lane with real half-pipe gutters, a pin deck with kickbacks, a
+ * pit behind the deck (so a ball that passes the pins drops out of play
+ * instead of falling forever), ten revolved bowling pins, one CCD ball, and
+ * optional bumper rails inside both gutters (enabled per active player).
+ *
+ * Pins are dynamic while rolling; between rolls knocked pins are swept
+ * (disabled), standing pins are frozen kinematic, and a full re-rack restores
+ * the triangle. Pinfall per roll = pins that were standing at roll start but
+ * no longer stand at roll end.
+ */
+
+import RAPIER from "@dimforge/rapier3d-deterministic/rapier.js";
+import { pinMesh } from "@ar-bowling/geometry";
+import { BALL_RADIUS, PIN_SPOTS, PIN_HEIGHT } from "@ar-bowling/engine";
+
+// ---------------------------------------------------------------------------
+// Lane constants
+// ---------------------------------------------------------------------------
+
+export const LANE_WIDTH = 1.055; // playing-surface width
+export const GUTTER_WIDTH = 0.23; // per side
+export const GUTTER_DEPTH = 0.115; // radius of the half-pipe trough
+export const FOUL_LINE_Z = 0;
+export const HEADPIN_DISTANCE = 18.29;
+export const PIN_DECK_DEPTH = 0.86;
+export const PIN_DECK_END = HEADPIN_DISTANCE + PIN_DECK_DEPTH;
+export const APPROACH_LENGTH = 7;
+export const BACK_WALL_MARGIN = 2.2;
+export const PIT_DEPTH = 1.0;
+
+export const LANE_START = -APPROACH_LENGTH;
+export const ADDRESS_Z = -0.35; // ball starts just behind the foul line
+export const BALL_START_Y = BALL_RADIUS;
+
+export const MIN_THROW_SPEED = 4.5; // m/s
+export const MAX_THROW_SPEED = 8.5;
+
+export const LANE_HALF_WIDTH = LANE_WIDTH / 2;
+export const GUTTER_OUTER_X = LANE_HALF_WIDTH + GUTTER_WIDTH;
+export const SHUFFLE_LIMIT = LANE_HALF_WIDTH - BALL_RADIUS - 0.02;
+export const AIM_LIMIT = (15 * Math.PI) / 180; // ±15°
+
+/** Visual pitch between neighbouring lanes: two gutters plus a divider gap. */
+export const LANE_PITCH = LANE_WIDTH + GUTTER_WIDTH * 2 + 0.44;
+
+// Bumper rails.
+const BUMPER_HEIGHT = 0.085;
+const BUMPER_THICKNESS = 0.03;
+const BUMPER_LENGTH = PIN_DECK_END + 1;
+const BUMPER_X = LANE_HALF_WIDTH + BUMPER_THICKNESS / 2 + 0.002;
+
+// Pin standing thresholds.
+const STANDING_TILT_RAD = 0.24; // ~14°
+const STANDING_DISPLACEMENT = 0.14; // meters from original spot
+const FALLEN_OFF_PIN_DECK = 0.3;
+
+// Settle detection.
+const SETTLE_SPEED = 0.09;
+const SETTLE_ANGULAR = 0.12;
+const SETTLE_TIME = 0.45;
+const MIN_ROLL_TIME = 0.55;
+const MAX_ROLL_TIME = 12;
+export const FIXED_DT = 1 / 240;
+
+export interface PinState {
+  readonly pinNumber: number;
+  readonly origin: { readonly x: number; readonly z: number };
+  readonly body: RAPIER.RigidBody;
+  readonly collider: RAPIER.Collider;
+  readonly renderIndex: number;
+  enabled: boolean;
+}
+
+export interface PinPose {
+  readonly pinNumber: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly qx: number;
+  readonly qy: number;
+  readonly qz: number;
+  readonly qw: number;
+  readonly standing: boolean;
+  readonly enabled: boolean;
+}
+
+export interface ContactEvent {
+  readonly kind: "pin" | "pin-pin" | "bumper";
+  readonly speed: number;
+}
+
+const clamp = (value: number, lo: number, hi: number): number =>
+  Math.max(lo, Math.min(hi, value));
+
+/** Rotate vector `v` by quaternion `q`. */
+function quatRotate(
+  q: { x: number; y: number; z: number; w: number },
+  v: { x: number; y: number; z: number },
+): { x: number; y: number; z: number } {
+  const { x, y, z, w } = q;
+  const tx = 2 * (y * v.z - z * v.y);
+  const ty = 2 * (z * v.x - x * v.z);
+  const tz = 2 * (x * v.y - y * v.x);
+  return {
+    x: v.x + w * tx + (y * tz - z * ty),
+    y: v.y + w * ty + (z * tx - x * tz),
+    z: v.z + w * tz + (x * ty - y * tx),
+  };
+}
+
+/** Gutter lip height: just below the lane, so a ball rolls off smoothly. */
+const GUTTER_CENTRE_Y = -0.012;
+
+/**
+ * Add a faceted half-pipe trough as a run of thin cuboids. A trimesh would
+ * work too, but oriented boxes are robust for a fast CCD sphere and produce
+ * the same curved run-out the visual gutter shows.
+ */
+function addGutterColliders(
+  world: RAPIER.World,
+  body: RAPIER.RigidBody,
+  side: -1 | 1,
+  zStart: number,
+  zEnd: number,
+): void {
+  const radius = GUTTER_WIDTH / 2;
+  const centreX = side * (LANE_HALF_WIDTH + radius);
+  const segments = 14;
+  const thickness = 0.018;
+  const length = zEnd - zStart;
+  const centreZ = (zStart + zEnd) / 2;
+
+  for (let index = 0; index < segments; index++) {
+    const a = (index / segments) * Math.PI;
+    const b = ((index + 1) / segments) * Math.PI;
+    // Points on the lower half of the circle. θ = 0 is the outer lip,
+    // θ = π is the lip against the lane.
+    const ax = centreX + Math.cos(a) * radius;
+    const ay = GUTTER_CENTRE_Y - Math.sin(a) * radius;
+    const bx = centreX + Math.cos(b) * radius;
+    const by = GUTTER_CENTRE_Y - Math.sin(b) * radius;
+    const mx = (ax + bx) / 2;
+    const my = (ay + by) / 2;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const angle = Math.atan2(dy, dx);
+    const facetWidth = Math.hypot(dx, dy) + 0.006;
+
+    const collider = world.createCollider(
+      RAPIER.ColliderDesc.cuboid(facetWidth / 2, thickness / 2, length / 2)
+        .setTranslation(mx, my, centreZ)
+        .setRotation({
+          x: 0,
+          y: 0,
+          z: Math.sin(angle / 2),
+          w: Math.cos(angle / 2),
+        })
+        .setFriction(0.18)
+        .setRestitution(0.02),
+      body,
+    );
+    void collider;
+  }
+}
+
+// ---------------------------------------------------------------------------
+
+export class BowlingPhysics {
+  readonly world: RAPIER.World;
+  readonly ballBody: RAPIER.RigidBody;
+  readonly ballCollider: RAPIER.Collider;
+  readonly pins: PinState[];
+  readonly bumperLeft: RAPIER.Collider;
+  readonly bumperRight: RAPIER.Collider;
+
+  private readonly eventQueue: RAPIER.EventQueue;
+  private readonly pinHandles = new Set<number>();
+  private readonly bumperHandles = new Set<number>();
+  private readonly contactEvents: ContactEvent[] = [];
+
+  private rollActive = false;
+  private rollStartedAt = 0;
+  private standingBeforeCount = PIN_SPOTS.length;
+  private stillFor = 0;
+  private accumulator = 0;
+  private elapsedTotal = 0;
+  private disposed = false;
+  lastSettleReason = "";
+  lastRollTime = 0;
+
+  constructor() {
+    this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+    this.world.timestep = FIXED_DT;
+    this.eventQueue = new RAPIER.EventQueue(true);
+
+    const laneStart = LANE_START;
+    const laneEnd = PIN_DECK_END;
+    const length = laneEnd - laneStart;
+    const lengthCentre = (laneStart + laneEnd) / 2;
+    const totalHalfWidth = LANE_HALF_WIDTH + GUTTER_WIDTH;
+
+    const ground = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+
+    // Playing surface + approach. The lane ends at the pin deck; beyond it is
+    // the pit, so a ball that passes the head pin falls out of play.
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(LANE_HALF_WIDTH, 0.05, length / 2)
+        .setTranslation(0, -0.05, lengthCentre)
+        .setFriction(0.55)
+        .setRestitution(0.02),
+      ground,
+    );
+
+    // Half-pipe gutters, one per side, running the full lane.
+    addGutterColliders(this.world, ground, -1, 0, PIN_DECK_END);
+    addGutterColliders(this.world, ground, 1, 0, PIN_DECK_END);
+
+    // Low outer walls keep a gutter ball inside the trough run-out.
+    for (const side of [-1, 1] as const) {
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(0.02, 0.09, length / 2)
+          .setTranslation(
+            side * (totalHalfWidth + 0.02),
+            0.07,
+            lengthCentre,
+          )
+          .setFriction(0.4)
+          .setRestitution(0.12),
+        ground,
+      );
+    }
+
+    // Kickbacks alongside the pin deck funnel pins back toward the deck.
+    const kickbackStart = HEADPIN_DISTANCE - 0.55;
+    for (const side of [-1, 1] as const) {
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(0.025, 0.24, (PIN_DECK_END - kickbackStart) / 2)
+          .setTranslation(
+            side * (LANE_HALF_WIDTH + 0.03),
+            0.24,
+            (kickbackStart + PIN_DECK_END) / 2,
+          )
+          .setFriction(0.35)
+          .setRestitution(0.38),
+        ground,
+      );
+    }
+
+    // Pit behind the deck: a floor, side walls and a back wall. Anything that
+    // leaves the deck drops in and settles here.
+    const pitStart = PIN_DECK_END;
+    const pitEnd = PIN_DECK_END + BACK_WALL_MARGIN;
+    const pitCentreZ = (pitStart + pitEnd) / 2;
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(totalHalfWidth, 0.05, (pitEnd - pitStart) / 2)
+        .setTranslation(0, -PIT_DEPTH - 0.05, pitCentreZ)
+        .setFriction(0.5)
+        .setRestitution(0.02),
+      ground,
+    );
+    for (const side of [-1, 1] as const) {
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(
+          0.04,
+          PIT_DEPTH / 2 + 0.15,
+          (pitEnd - pitStart) / 2,
+        )
+          .setTranslation(
+            side * (totalHalfWidth + 0.04),
+            -PIT_DEPTH / 2 + 0.08,
+            pitCentreZ,
+          )
+          .setFriction(0.4)
+          .setRestitution(0.1),
+        ground,
+      );
+    }
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(totalHalfWidth, PIT_DEPTH / 2 + 0.15, 0.06)
+        .setTranslation(0, -PIT_DEPTH / 2 + 0.08, pitEnd)
+        .setFriction(0.4)
+        .setRestitution(0.08),
+      ground,
+    );
+
+    // Bumpers inside both gutters, full length, disabled by default.
+    const bumperCentreZ = PIN_DECK_END / 2;
+    this.bumperLeft = this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(
+        BUMPER_THICKNESS / 2,
+        BUMPER_HEIGHT / 2,
+        BUMPER_LENGTH / 2,
+      )
+        .setTranslation(-BUMPER_X, BUMPER_HEIGHT / 2, bumperCentreZ)
+        .setFriction(0.3)
+        .setRestitution(0.55)
+        .setEnabled(false)
+        .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+      ground,
+    );
+    this.bumperRight = this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(
+        BUMPER_THICKNESS / 2,
+        BUMPER_HEIGHT / 2,
+        BUMPER_LENGTH / 2,
+      )
+        .setTranslation(BUMPER_X, BUMPER_HEIGHT / 2, bumperCentreZ)
+        .setFriction(0.3)
+        .setRestitution(0.55)
+        .setEnabled(false)
+        .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+      ground,
+    );
+    this.bumperHandles.add(this.bumperLeft.handle);
+    this.bumperHandles.add(this.bumperRight.handle);
+
+    // Pins.
+    const hullPoints = pinMesh(24, 32).positions;
+    const sortedSpots = PIN_SPOTS.slice().sort(
+      (a, b) => a.pinNumber - b.pinNumber,
+    );
+
+    this.pins = sortedSpots.map((spot, renderIndex) => {
+      const pinMass = 1.55;
+      const pinRadius = 0.055;
+      const pinComHeight = 0.1; // real pins carry their weight low
+      const axialInertia = (pinMass * pinRadius * pinRadius) / 2;
+      const diametralInertia =
+        (pinMass * (3 * pinRadius * pinRadius + PIN_HEIGHT * PIN_HEIGHT)) / 12;
+      const body = this.world.createRigidBody(
+        RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(spot.x, 0, spot.z)
+          .setCanSleep(true)
+          .setLinearDamping(0.12)
+          .setAngularDamping(0.7)
+          .setAdditionalMassProperties(
+            pinMass,
+            { x: 0, y: pinComHeight, z: 0 },
+            {
+              x: diametralInertia,
+              y: axialInertia,
+              z: diametralInertia,
+            },
+            { x: 0, y: 0, z: 0, w: 1 },
+          )
+          .setAdditionalSolverIterations(4),
+      );
+      const hull = RAPIER.ColliderDesc.convexHull(hullPoints);
+      const desc = hull ?? RAPIER.ColliderDesc.cylinder(PIN_HEIGHT / 2, 0.045);
+      desc
+        .setFriction(0.42)
+        .setRestitution(0.14)
+        // Mass + COM + inertia are supplied on the rigid body; the shape
+        // itself contributes no extra mass.
+        .setDensity(0)
+        .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
+      const collider = this.world.createCollider(desc, body);
+      this.pinHandles.add(collider.handle);
+      return {
+        pinNumber: spot.pinNumber,
+        origin: { x: spot.x, z: spot.z },
+        body,
+        collider,
+        renderIndex,
+        enabled: true,
+      };
+    });
+
+    // Ball.
+    this.ballBody = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(0, BALL_START_Y, ADDRESS_Z)
+        .setCcdEnabled(true)
+        .setLinearDamping(0.03)
+        .setAngularDamping(0.08)
+        .setAdditionalMass(5.0),
+    );
+    this.ballCollider = this.world.createCollider(
+      RAPIER.ColliderDesc.ball(BALL_RADIUS)
+        .setFriction(0.3)
+        .setRestitution(0.06)
+        .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+      this.ballBody,
+    );
+
+    this.resetBall();
+    this.resetFullRack();
+  }
+
+  // ------------------------------------------------------------------
+  // Ball
+  // ------------------------------------------------------------------
+
+  ballPosition(): { x: number; y: number; z: number } {
+    const p = this.ballBody.translation();
+    return { x: p.x, y: p.y, z: p.z };
+  }
+
+  ballVelocity(): { x: number; y: number; z: number } {
+    const v = this.ballBody.linvel();
+    return { x: v.x, y: v.y, z: v.z };
+  }
+
+  ballSpeed(): number {
+    const v = this.ballBody.linvel();
+    return Math.hypot(v.x, v.y, v.z);
+  }
+
+  ballRotation(): { x: number; y: number; z: number; w: number } {
+    const q = this.ballBody.rotation();
+    return { x: q.x, y: q.y, z: q.z, w: q.w };
+  }
+
+  /** Reset ball to address at `x`, killing velocity. Keeps it dynamic. */
+  resetBall(x = 0): void {
+    const clamped = clamp(x, -SHUFFLE_LIMIT, SHUFFLE_LIMIT);
+    this.ballBody.setTranslation(
+      { x: clamped, y: BALL_START_Y, z: ADDRESS_Z },
+      true,
+    );
+    this.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.ballBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    this.ballBody.wakeUp();
+  }
+
+  /**
+   * Launch. `aim` radians off straight down the lane; `power` 0…1;
+   * `hook` -1…1 lateral spin; `originX` lane shuffle. Returns launch speed.
+   */
+  launch(options: {
+    readonly aim: number;
+    readonly power: number;
+    readonly hook?: number;
+    readonly originX?: number;
+  }): number {
+    const aim = clamp(options.aim, -AIM_LIMIT, AIM_LIMIT);
+    const power = clamp(options.power, 0, 1);
+    const hook = clamp(options.hook ?? 0, -1, 1);
+    const speed = MIN_THROW_SPEED + power * (MAX_THROW_SPEED - MIN_THROW_SPEED);
+    const originX = clamp(options.originX ?? 0, -SHUFFLE_LIMIT, SHUFFLE_LIMIT);
+
+    const forwardX = Math.sin(aim);
+    const forwardZ = Math.cos(aim);
+    const vx = forwardX * speed;
+    const vz = forwardZ * speed;
+
+    this.resetBall(originX);
+    this.ballBody.setLinvel({ x: vx, y: 0, z: vz }, true);
+    // Rolling without slip: ωx = v/R. A component of spin about Z gives the
+    // ball its late lateral hook; positive hook curves to the bowler's right.
+    const spin = speed / BALL_RADIUS;
+    this.ballBody.setAngvel(
+      { x: spin, y: hook * 2.4, z: -hook * spin * 0.8 },
+      true,
+    );
+    this.lastHook = hook;
+    this.ballBody.wakeUp();
+
+    // Re-activate standing pins for a new roll.
+    for (const pin of this.pins) {
+      if (!pin.enabled) continue;
+      pin.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+      pin.body.wakeUp();
+    }
+
+    this.rollActive = true;
+    this.rollStartedAt = this.elapsedTotal;
+    this.standingBeforeCount = this.standingPins().filter(Boolean).length;
+    this.stillFor = 0;
+    return speed;
+  }
+
+  // ------------------------------------------------------------------
+  // Pins
+  // ------------------------------------------------------------------
+
+  pinPoses(): PinPose[] {
+    return this.pins.map((pin) => {
+      const p = pin.body.translation();
+      const q = pin.body.rotation();
+      return {
+        pinNumber: pin.pinNumber,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        qx: q.x,
+        qy: q.y,
+        qz: q.z,
+        qw: q.w,
+        standing: pin.enabled && this.isPinStanding(pin),
+        enabled: pin.enabled,
+      };
+    });
+  }
+
+  /** Booleans per pin in traditional pin-number order. */
+  standingPins(): boolean[] {
+    return this.pins
+      .slice()
+      .sort((a, b) => a.pinNumber - b.pinNumber)
+      .map((pin) => pin.enabled && this.isPinStanding(pin));
+  }
+
+  standingCount(): number {
+    return this.standingPins().filter(Boolean).length;
+  }
+
+  private isPinStanding(pin: PinState): boolean {
+    const p = pin.body.translation();
+    const q = pin.body.rotation();
+    const up = quatRotate(q, { x: 0, y: 1, z: 0 });
+    const tilt = Math.acos(clamp(up.y, -1, 1));
+    if (tilt > STANDING_TILT_RAD) return false;
+    const dx = p.x - pin.origin.x;
+    const dz = p.z - pin.origin.z;
+    if (Math.hypot(dx, dz) > STANDING_DISPLACEMENT) return false;
+    if (p.y < -0.05 || p.y > FALLEN_OFF_PIN_DECK) return false;
+    return true;
+  }
+
+  /** Knocked pins are removed; standing pins are frozen in place. */
+  sweepFallen(): void {
+    for (const pin of this.pins) {
+      if (!pin.enabled) continue;
+      if (this.isPinStanding(pin)) {
+        pin.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        pin.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        pin.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+      } else {
+        pin.enabled = false;
+        pin.collider.setEnabled(false);
+        pin.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+        pin.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+        pin.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        pin.body.setTranslation(
+          { x: pin.origin.x, y: -50, z: pin.origin.z },
+          true,
+        );
+      }
+    }
+  }
+
+  /** Full re-rack: restore all ten pins upright at their triangle spots. */
+  resetFullRack(): void {
+    const sorted = this.pins.slice().sort((a, b) => a.pinNumber - b.pinNumber);
+    const spots = PIN_SPOTS.slice().sort((a, b) => a.pinNumber - b.pinNumber);
+    for (let index = 0; index < sorted.length; index++) {
+      const pin = sorted[index]!;
+      const spot = spots[index]!;
+      pin.enabled = true;
+      pin.collider.setEnabled(true);
+      pin.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+      pin.body.setTranslation({ x: spot.x, y: 0, z: spot.z }, true);
+      pin.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
+      pin.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+      pin.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+      pin.body.wakeUp();
+    }
+  }
+
+  /** Roll result; `pinfall` pins knocked this roll. */
+  takeRollResult(): { pinfall: number; standingAfter: boolean[] } {
+    const standingAfter = this.standingPins();
+    const standingAfterCount = standingAfter.filter(Boolean).length;
+    const pinfall = clamp(
+      this.standingBeforeCount - standingAfterCount,
+      0,
+      this.standingBeforeCount,
+    );
+    return { pinfall, standingAfter };
+  }
+
+  get standingBefore(): number {
+    return this.standingBeforeCount;
+  }
+
+  // ------------------------------------------------------------------
+  // Bumpers
+  // ------------------------------------------------------------------
+
+  setBumpers(enabled: boolean): void {
+    this.bumperLeft.setEnabled(enabled);
+    this.bumperRight.setEnabled(enabled);
+  }
+
+  bumpersEnabled(): boolean {
+    return this.bumperLeft.isEnabled();
+  }
+
+  // ------------------------------------------------------------------
+  // Contacts
+  // ------------------------------------------------------------------
+
+  takeContacts(): ContactEvent[] {
+    if (this.contactEvents.length === 0) return [];
+    const events = this.contactEvents.slice();
+    this.contactEvents.length = 0;
+    return events;
+  }
+
+  /** Whether the ball has left the playing surface into a gutter. */
+  ballInGutter(): boolean {
+    const p = this.ballPosition();
+    return Math.abs(p.x) > LANE_HALF_WIDTH + 0.02;
+  }
+
+  /** Whether the ball has dropped into the pit behind the pin deck. */
+  ballInPit(): boolean {
+    const p = this.ballPosition();
+    return p.z > PIN_DECK_END - 0.05 && p.y < -0.2;
+  }
+
+  // ------------------------------------------------------------------
+  // Stepping + settle
+  // ------------------------------------------------------------------
+
+  /** Advance physics; returns true when the current roll has settled. */
+  update(dt: number): boolean {
+    if (this.disposed) return false;
+    let steps = 0;
+    this.accumulator += Math.min(dt, 0.05);
+    while (this.accumulator >= FIXED_DT && steps < 24) {
+      this.accumulator -= FIXED_DT;
+      steps += 1;
+      this.elapsedTotal += FIXED_DT;
+      this.applyHookForce();
+      this.world.step(this.eventQueue);
+      this.drainContacts();
+    }
+    if (steps >= 24) this.accumulator = 0;
+
+    if (!this.rollActive) return false;
+
+    const ballStill = this.ballSpeed() < SETTLE_SPEED;
+    const pinsStill = this.pins.every((pin) => {
+      if (!pin.enabled) return true;
+      const v = pin.body.linvel();
+      const w = pin.body.angvel();
+      return (
+        Math.hypot(v.x, v.y, v.z) < SETTLE_SPEED &&
+        Math.hypot(w.x, w.y, w.z) < SETTLE_ANGULAR
+      );
+    });
+    if (ballStill && pinsStill) this.stillFor += dt;
+    else this.stillFor = 0;
+
+    const rollTime = this.elapsedTotal - this.rollStartedAt;
+    const settled = rollTime > MIN_ROLL_TIME && this.stillFor > SETTLE_TIME;
+    // Early outs still require pins to have stopped; a sleeping *ball* never
+    // ends a roll on its own.
+    const ballDone =
+      rollTime > MIN_ROLL_TIME &&
+      (this.ballInPit() ||
+        (this.ballInGutter() && this.ballPosition().z > PIN_DECK_END - 0.1) ||
+        (this.ballInGutter() && this.stillFor > 0.25)) &&
+      ballStill &&
+      pinsStill;
+    const timedOut = rollTime > MAX_ROLL_TIME;
+
+    if (settled || ballDone || timedOut) {
+      this.rollActive = false;
+      this.lastSettleReason = settled
+        ? "settled"
+        : ballDone
+          ? "ballDone"
+          : "timedOut";
+      this.lastRollTime = rollTime;
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * A small, deliberately arcadey lateral force while the ball is on the lane
+   * and still fast enough to curve. Friction from the tilted spin alone is too
+   * subtle at this scale; this makes hook readable without affecting a
+   * straight (hook = 0) shot.
+   */
+  private applyHookForce(): void {
+    if (!this.rollActive) return;
+    const p = this.ballBody.translation();
+    if (p.z < 0 || p.z > HEADPIN_DISTANCE - 0.1) return;
+    if (Math.abs(p.x) > LANE_HALF_WIDTH) return;
+    const v = this.ballBody.linvel();
+    const speed = Math.hypot(v.x, v.z);
+    if (speed < 1) return;
+    const hook = this.lastHook;
+    if (Math.abs(hook) < 0.01) return;
+    const force = hook * 5.5 * clamp(speed / MAX_THROW_SPEED, 0.2, 1);
+    this.ballBody.addForce({ x: force, y: 0, z: 0 }, true);
+  }
+
+  private lastHook = 0;
+
+  private drainContacts(): void {
+    const ballHandle = this.ballCollider.handle;
+    this.eventQueue.drainCollisionEvents((handle1, handle2, started) => {
+      if (!started) return;
+      let other: number | undefined;
+      if (handle1 === ballHandle) other = handle2;
+      else if (handle2 === ballHandle) other = handle1;
+
+      if (other !== undefined) {
+        if (this.pinHandles.has(other)) {
+          this.pushContact("pin", this.ballSpeed());
+        } else if (this.bumperHandles.has(other)) {
+          this.pushContact("bumper", this.ballSpeed());
+        }
+        return;
+      }
+
+      if (this.pinHandles.has(handle1) && this.pinHandles.has(handle2)) {
+        this.pushContact("pin-pin", 1.2);
+      }
+    });
+  }
+
+  private pushContact(kind: ContactEvent["kind"], speed: number): void {
+    this.contactEvents.push({ kind, speed });
+    if (this.contactEvents.length > 64) this.contactEvents.shift();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.eventQueue.free();
+    this.world.free();
+  }
+}

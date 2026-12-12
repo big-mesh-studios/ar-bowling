@@ -1,0 +1,35 @@
+{
+  "name": "@ar-bowling/game",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check-types": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "sound:render": "node scripts/render-sounds.mjs"
+  },
+  "dependencies": {
+    "@ar-bowling/engine": "workspace:*",
+    "@ar-bowling/geometry": "workspace:*",
+    "@ar-bowling/vision": "workspace:*",
+    "@dimforge/rapier3d-deterministic": "0.21.0",
+    "@mediapipe/tasks-vision": "^1.3.0",
+    "@random-mesh/rmsl": "catalog:",
+    "@random-mesh/rmsl-bvh-csg": "0.0.1",
+    "@solidjs/web": "catalog:",
+    "howler": "^2.2.4",
+    "solid-js": "catalog:"
+  },
+  "devDependencies": {
+    "@types/howler": "^2.2.13",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite": "catalog:",
+    "vite-plugin-solid": "catalog:",
+    "vite-plugin-wasm": "^3.6.0",
+    "vitest": "catalog:"
+  }
+}

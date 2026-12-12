@@ -1,0 +1,20 @@
+{
+  "name": "ar-bowling",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.24.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @ar-bowling/game dev",
+    "build": "pnpm -r --if-present build",
+    "check-types": "pnpm -r --if-present check-types",
+    "test": "pnpm -r --if-present test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "prettier": "^3.9.6"
+  }
+}

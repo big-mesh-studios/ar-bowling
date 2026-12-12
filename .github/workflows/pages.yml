@@ -1,0 +1,62 @@
+name: Deploy web game to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gh-pages
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install latest corepack
+        run: npm install corepack@latest -g
+
+      - name: Enable corepack
+        run: corepack enable
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check types and tests
+        run: |
+          pnpm check-types
+          pnpm test
+
+      - name: Build the game
+        run: pnpm --filter @ar-bowling/game build
+
+      - name: Verify the Pages output
+        run: |
+          test -s apps/bowling/dist/index.html
+          ls -lh apps/bowling/dist
+
+      - name: Add .nojekyll
+        run: touch apps/bowling/dist/.nojekyll
+
+      - name: Deploy to gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./apps/bowling/dist
+          publish_branch: gh-pages

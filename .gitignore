@@ -1,0 +1,50 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+.pnpm/
+.pnp
+
+# Build output
+dist/
+dist-*/
+build/
+coverage/
+*.tsbuildinfo
+
+# Runtime + test caches
+.cache/
+.vite/
+.vitest/
+.turbo/
+.tmp/
+.temp/
+tmp/
+playwright-report/
+test-results/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+pnpm-error.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Procedural sound scratch
+.sound-tmp/
+apps/bowling/.sound-tmp/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# OS + editors
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

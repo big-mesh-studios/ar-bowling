@@ -1,0 +1,614 @@
+/**
+ * BowlingWorld: scene, physics, match, rendering, audio, camera, commentary.
+ *
+ * One Rapier world + RMSL scene. The pure `BowlingMatch` tracks scoring;
+ * `BowlingPhysics` tracks pins; rendering mirrors physics into meshes; HUD
+ * state is published to Solid at HUD cadence.
+ */
+
+import { Mesh, MeshBasicMaterial, BoxGeometry } from "@random-mesh/rmsl/scene";
+import type { PoseLandmark } from "@ar-bowling/vision";
+import {
+  BALL_RADIUS,
+  scanRolls,
+  BowlingMatch,
+  type BowlingPlayer,
+} from "@ar-bowling/engine";
+import { CameraRig } from "./camera";
+import {
+  BowlingPhysics,
+  LANE_HALF_WIDTH,
+  SHUFFLE_LIMIT,
+  AIM_LIMIT,
+  ADDRESS_Z,
+  PIN_DECK_END,
+} from "./physics-world";
+import { buildAlley, BOWLER_OFFSET_X, BOWLER_Z, type Alley } from "./alley";
+import { createPinRenderMesh } from "./pin-render";
+import { ballMaterial, ballWithFingerHoles } from "./ball-mesh";
+import { Bowler } from "./bowler";
+import { GameAudio } from "./audio";
+import {
+  Commentary,
+  type CommentaryContext,
+  type CommentaryCue,
+} from "./commentary";
+import { isSplit } from "./pin-splits";
+import { showToast, updateHud } from "../ui/state";
+import { createViewport, type Viewport } from "./viewport";
+
+const clamp = (value: number, lo: number, hi: number): number =>
+  Math.max(lo, Math.min(hi, value));
+
+const PLAYER_COLOURS = [
+  "#2E7BFF",
+  "#FF2E88",
+  "#A855F7",
+  "#22D3EE",
+  "#FACC15",
+  "#F97316",
+  "#4ADE80",
+  "#F43F5E",
+];
+
+export type WorldMode = "address" | "rolling" | "settle" | "finished";
+
+export class BowlingWorld {
+  readonly viewport: Viewport;
+  readonly physics: BowlingPhysics;
+  readonly match: BowlingMatch;
+  readonly cameraRig: CameraRig;
+  readonly audio = new GameAudio();
+  readonly commentary = new Commentary();
+
+  private readonly ball: Mesh;
+  private readonly pinMeshes: Mesh[] = [];
+  private readonly aimLine: Mesh;
+  private readonly bumperRender: Mesh[] = [];
+  private readonly bowler: Bowler;
+  private readonly alley: Alley;
+
+  private mode: WorldMode = "address";
+  private aimAngle = 0;
+  private lanePosition = 0;
+  private hook = 0;
+  private lastRollMessage = "";
+  private disposed = false;
+  private lastFrame = 0;
+  private lastHud = 0;
+  private lastPose: readonly PoseLandmark[] | undefined;
+  private readonly lastBallPosition = { x: 0, y: BALL_RADIUS, z: ADDRESS_Z };
+  private gutterAnnounced = false;
+  private inGutter = false;
+
+  constructor(canvas: HTMLCanvasElement, players: readonly BowlingPlayer[]) {
+    this.viewport = createViewport(canvas);
+    this.viewport.setBackground(0x05060c);
+
+    const scene = this.viewport.scene;
+    this.alley = buildAlley();
+    scene.add(this.alley.group);
+    (window as unknown as { __scene: unknown }).__scene = scene;
+
+    this.physics = new BowlingPhysics();
+    this.match = new BowlingMatch(players);
+
+    // Ball render mesh with drilled finger holes + swirly perlin material.
+    const playerColour = this.colourForPlayer(0);
+    const ballGeometry = ballWithFingerHoles(BALL_RADIUS);
+    const ballMat = ballMaterial(playerColour);
+    this.ball = new Mesh(ballGeometry, ballMat);
+    this.ball.name = "bowling-ball";
+    scene.add(this.ball);
+
+    for (let index = 0; index < 10; index++) {
+      const pin = createPinRenderMesh();
+      pin.name = `pin-${index + 1}`;
+      scene.add(pin);
+      this.pinMeshes.push(pin);
+    }
+
+    // Bumper render rails (inside both gutters).
+    const bumperMaterial = new MeshBasicMaterial({ color: 0x2e7bff });
+    const bumperGeometry = new BoxGeometry(0.035, 0.07, PIN_DECK_END + 1.4);
+    const bumperX = LANE_HALF_WIDTH + 0.01;
+    const leftBumper = new Mesh(bumperGeometry, bumperMaterial);
+    leftBumper.position.set(-bumperX, 0.035, PIN_DECK_END / 2);
+    const rightBumper = new Mesh(bumperGeometry, bumperMaterial);
+    rightBumper.position.set(bumperX, 0.035, PIN_DECK_END / 2);
+    leftBumper.visible = false;
+    rightBumper.visible = false;
+    scene.add(leftBumper, rightBumper);
+    this.bumperRender.push(leftBumper, rightBumper);
+
+    // Aim line.
+    this.aimLine = new Mesh(
+      new BoxGeometry(0.03, 0.005, 8),
+      new MeshBasicMaterial({
+        color: 0x2e7bff,
+        transparent: true,
+        opacity: 0.45,
+      }),
+    );
+    scene.add(this.aimLine);
+
+    this.bowler = new Bowler(playerColour);
+    scene.add(this.bowler.root);
+
+    this.cameraRig = new CameraRig(this.viewport.camera);
+    (window as unknown as { __camera: unknown }).__camera = this.viewport.camera;
+    (window as unknown as { __rig: unknown }).__rig = this.cameraRig;
+    this.cameraRig.autoTarget(
+      "address",
+      { x: this.lanePosition, y: BALL_RADIUS, z: ADDRESS_Z },
+      this.lastBallPosition,
+      this.aimAngle,
+    );
+    this.cameraRig.update(1);
+
+    this.syncRender();
+    this.publish();
+    this.announceMatchStart();
+
+    this.viewport.renderer.setAnimationLoop((time) => this.frame(time));
+  }
+
+  // ------------------------------------------------------------------
+  // Accessors
+  // ------------------------------------------------------------------
+
+  get canThrow(): boolean {
+    return this.mode === "address" && !this.match.matchComplete;
+  }
+
+  get currentMode(): WorldMode {
+    return this.mode;
+  }
+
+  get currentPlayer(): BowlingPlayer {
+    return this.match.currentPlayer;
+  }
+
+  get aim(): number {
+    return this.aimAngle;
+  }
+
+  get laneX(): number {
+    return this.lanePosition;
+  }
+
+  get spin(): number {
+    return this.hook;
+  }
+
+  // ------------------------------------------------------------------
+  // Input
+  // ------------------------------------------------------------------
+
+  nudgeAim(direction: number): void {
+    if (this.mode !== "address") return;
+    this.aimAngle = clamp(
+      this.aimAngle + direction * ((1.5 * Math.PI) / 180),
+      -AIM_LIMIT,
+      AIM_LIMIT,
+    );
+    this.publish();
+  }
+
+  setAim(radians: number): void {
+    if (this.mode !== "address") return;
+    this.aimAngle = clamp(radians, -AIM_LIMIT, AIM_LIMIT);
+    this.publish();
+  }
+
+  /** Shuffle across the foul line, in meters. */
+  nudgeLanePosition(direction: number): void {
+    if (this.mode !== "address") return;
+    this.setLanePosition(this.lanePosition + direction * 0.04);
+  }
+
+  setLanePosition(meters: number): void {
+    if (this.mode !== "address") return;
+    this.lanePosition = clamp(meters, -SHUFFLE_LIMIT, SHUFFLE_LIMIT);
+    this.physics.resetBall(this.lanePosition);
+    this.publish();
+  }
+
+  /** Map normalized -1…1 shuffle (e.g. webcam) onto lane position. */
+  setLanePositionNormalized(amount: number): void {
+    this.setLanePosition(clamp(amount, -1, 1) * SHUFFLE_LIMIT);
+  }
+
+  nudgeHook(direction: number): void {
+    if (this.mode !== "address") return;
+    this.hook = clamp(this.hook + direction * 0.08, -1, 1);
+    this.publish();
+  }
+
+  /** Latest webcam pose for avatar mirroring. */
+  setPlayerPose(landmarks: readonly PoseLandmark[] | undefined): void {
+    this.lastPose =
+      landmarks !== undefined && landmarks.length >= 33 ? landmarks : undefined;
+  }
+
+  orbitCamera(deltaX: number, deltaY: number): void {
+    this.cameraRig.orbit(deltaX, deltaY);
+  }
+
+  zoomCamera(delta: number): void {
+    this.cameraRig.setZoom(delta);
+  }
+
+  setCameraMode(mode: "address" | "chase" | "pinDeck"): void {
+    this.cameraRig.setMode(mode);
+  }
+
+  setCameraAuto(): void {
+    this.cameraRig.setAuto();
+  }
+
+  cycleCamera(): void {
+    const order = ["address", "chase", "pinDeck"] as const;
+    const current = this.cameraRig.mode;
+    const index = order.indexOf(current);
+    this.setCameraMode(order[(index + 1) % order.length]!);
+  }
+
+  // ------------------------------------------------------------------
+  // Throwing
+  // ------------------------------------------------------------------
+
+  /** Launch. `power` 0…1. `hookOverride` -1…1 else current `hook`. */
+  throwBall(power: number, hookOverride?: number): boolean {
+    if (!this.canThrow) return false;
+    const clampedPower = clamp(power, 0, 1);
+    const hookValue = clamp(hookOverride ?? this.hook, -1, 1);
+
+    this.physics.resetBall(this.lanePosition);
+    this.physics.launch({
+      aim: this.aimAngle,
+      power: clampedPower,
+      hook: hookValue,
+      originX: this.lanePosition,
+    });
+
+    this.mode = "rolling";
+    this.gutterAnnounced = false;
+    this.inGutter = false;
+    this.audio.throwRelease();
+    this.bowler.playThrow();
+    this.speak("release", { player: this.currentPlayer.name });
+    this.publish();
+    return true;
+  }
+
+  /** App sets charge preview while holding; drives avatar + HUD. */
+  setCharging(amount: number): void {
+    this.bowler.setCharging(clamp(amount, 0, 1));
+  }
+
+  // ------------------------------------------------------------------
+  // Frame
+  // ------------------------------------------------------------------
+
+  private frame(timeMs: number): void {
+    if (this.disposed) return;
+    const time = timeMs / 1000;
+    const dt =
+      this.lastFrame === 0 ? 1 / 60 : Math.min(0.05, time - this.lastFrame);
+    this.lastFrame = time;
+
+    if (this.mode === "rolling") {
+      const settled = this.physics.update(dt);
+      this.drainContacts();
+      this.trackGutter();
+      if (settled) this.finalizeRoll();
+    }
+
+    const speed = this.mode === "rolling" ? this.physics.ballSpeed() : 0;
+    this.audio.setRolling(
+      speed,
+      this.physics.ballInGutter(),
+      this.mode === "rolling",
+    );
+
+    this.syncRender();
+
+    this.alley.update(dt);
+
+    // The avatar stands at the edge of the approach, beside the ball, so the
+    // camera behind the shot always sees the lane rather than the avatar's
+    // back.
+    this.bowler.place(this.lanePosition + BOWLER_OFFSET_X, this.aimAngle, BOWLER_Z);
+    this.bowler.idle(time, dt, this.lastPose);
+
+    const ballPos =
+      this.mode === "address"
+        ? { x: this.lanePosition, y: BALL_RADIUS, z: ADDRESS_Z }
+        : this.physics.ballPosition();
+
+    const phase =
+      this.mode === "rolling"
+        ? "rolling"
+        : this.mode === "address"
+          ? "address"
+          : this.mode === "finished"
+            ? "finished"
+            : "settle";
+
+    this.cameraRig.autoTarget(
+      phase,
+      ballPos,
+      this.lastBallPosition,
+      this.aimAngle,
+    );
+    this.lastBallPosition.x = ballPos.x;
+    this.lastBallPosition.y = ballPos.y;
+    this.lastBallPosition.z = ballPos.z;
+    this.cameraRig.update(dt);
+    this.updateAimLine();
+
+    if (time - this.lastHud >= 0.08) {
+      this.lastHud = time;
+      this.publish();
+    }
+
+    this.viewport.renderer.render(this.viewport.scene, this.viewport.camera);
+  }
+
+  private trackGutter(): void {
+    const inGutter = this.physics.ballInGutter();
+    if (inGutter && !this.inGutter && !this.gutterAnnounced) {
+      this.gutterAnnounced = true;
+      this.audio.gutter();
+      this.speak("gutter", { player: this.currentPlayer.name });
+    }
+    this.inGutter = inGutter;
+  }
+
+  private drainContacts(): void {
+    for (const contact of this.physics.takeContacts()) {
+      if (contact.kind === "pin") this.audio.pinContact(contact.speed, "pin");
+      else if (contact.kind === "pin-pin")
+        this.audio.pinContact(1.0, "pin-pin");
+      else if (contact.kind === "bumper") this.audio.bumperHit(contact.speed);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // Roll completion
+  // ------------------------------------------------------------------
+
+  private finalizeRoll(): void {
+    const player = this.currentPlayer;
+    const scanBefore = scanRolls(this.match.currentRolls());
+    const frameNumber = scanBefore.currentFrame;
+    const wasFirstRollOfFrame = scanBefore.rollsInCurrentFrame === 0;
+    const standingAfter = this.physics.standingPins();
+    const standingBeforeCount = this.physics.standingBefore;
+    const pinfall = clamp(
+      standingBeforeCount - standingAfter.filter(Boolean).length,
+      0,
+      standingBeforeCount,
+    );
+
+    let result: ReturnType<BowlingMatch["recordRoll"]>;
+    try {
+      result = this.match.recordRoll(pinfall);
+    } catch (error) {
+      console.error("recordRoll failed", error, { pinfall, frameNumber });
+      this.mode = this.match.matchComplete ? "finished" : "address";
+      return;
+    }
+
+    // Re-rack / sweep.
+    this.alley.cycleSetter();
+    if (result.fullReset) this.physics.resetFullRack();
+    else this.physics.sweepFallen();
+    this.physics.resetBall(this.lanePosition);
+
+    // Bumpers + avatar follow the incoming player.
+    const incoming = this.match.currentPlayer;
+    const incomingIndex = this.match.currentPlayerIndex;
+    this.physics.setBumpers(incoming.bumpers);
+    this.renderBumpers(incoming.bumpers);
+    this.bowler.setColour(this.colourForPlayer(incomingIndex));
+
+    this.lastRollMessage = `${player.name}: ${pinfall} pin${pinfall === 1 ? "" : "s"}`;
+
+    // Audio.
+    if (pinfall >= 8 || result.strike) this.audio.pinStorm(pinfall);
+    if (result.strike) this.audio.strike();
+    else if (result.spare) this.audio.spare();
+    if (result.frameCompleted) this.audio.frameComplete();
+    if (result.matchComplete) this.audio.gameComplete();
+
+    // Commentary.
+    const scoreForPlayer =
+      this.match.snapshot().find((entry) => entry.player.id === player.id)
+        ?.score ?? 0;
+    const context: CommentaryContext = {
+      player: player.name,
+      frame: result.frame,
+      roll: result.rollInFrame,
+      pinfall,
+      pinsKnocked: pinfall,
+      remaining: standingAfter.filter(Boolean).length,
+      score: scoreForPlayer,
+      nextPlayer: incoming.name,
+    };
+
+    if (result.matchComplete) {
+      const snapshot = this.match.snapshot();
+      let winner = snapshot[0]!.player.name;
+      let best = -1;
+      for (const entry of snapshot) {
+        if (entry.score > best) {
+          best = entry.score;
+          winner = entry.player.name;
+        }
+      }
+      this.speak("matchOver", { ...context, winner, leader: winner });
+    } else if (result.strike) {
+      this.speak("strike", context);
+    } else if (result.spare) {
+      this.speak("spare", context);
+    } else if (pinfall === 0) {
+      if (this.inGutter)
+        this.speak("gutter", context); // already announced mid-roll
+      else if (result.frameCompleted) {
+        if (wasFirstRollOfFrame)
+          this.speak("open", { ...context, remaining: 10 });
+        else this.speak("missedSpare", context);
+      } else if (wasFirstRollOfFrame)
+        this.speak("fewPins", { ...context, remaining: 10 });
+      else this.speak("missedSpare", context);
+    } else if (wasFirstRollOfFrame && !result.frameCompleted) {
+      if (isSplit(standingAfter)) this.speak("split", context);
+      else if (pinfall >= 6) this.speak("manyPins", context);
+      else this.speak("fewPins", context);
+    } else if (result.frameCompleted) {
+      this.speak("open", context);
+    } else if (pinfall >= 4) {
+      this.speak("manyPins", context);
+    } else {
+      this.speak("fewPins", context);
+    }
+
+    if (result.frameCompleted && !result.matchComplete) {
+      const nextFrame = scanRolls(this.match.currentRolls()).currentFrame;
+      const nextPlayer = this.match.currentPlayer;
+      this.speak("frameStart", { player: nextPlayer.name, frame: nextFrame });
+    }
+
+    this.mode = result.matchComplete ? "finished" : "address";
+    this.publish();
+    showToast(this.lastRollMessage, result.strike ? "good" : "info");
+  }
+
+  private speak(cue: CommentaryCue, context: CommentaryContext): void {
+    this.commentary.commentary(cue, context);
+  }
+
+  private announceMatchStart(): void {
+    this.speak("matchStart", { players: this.match.playerCount });
+    this.speak("frameStart", { player: this.currentPlayer.name, frame: 1 });
+    this.physics.setBumpers(this.currentPlayer.bumpers);
+    this.renderBumpers(this.currentPlayer.bumpers);
+  }
+
+  private colourForPlayer(index: number): string {
+    return PLAYER_COLOURS[index % PLAYER_COLOURS.length]!;
+  }
+
+  private renderBumpers(enabled: boolean): void {
+    for (const bumper of this.bumperRender) bumper.visible = enabled;
+  }
+
+  // ------------------------------------------------------------------
+  // Render sync
+  // ------------------------------------------------------------------
+
+  private syncRender(): void {
+    const ballPos =
+      this.mode === "address"
+        ? { x: this.lanePosition, y: BALL_RADIUS, z: ADDRESS_Z }
+        : this.physics.ballPosition();
+    this.ball.position.set(ballPos.x, ballPos.y, ballPos.z);
+    if (this.mode !== "address") {
+      const q = this.physics.ballRotation();
+      this.ball.quaternion.set(q.x, q.y, q.z, q.w);
+    } else {
+      this.ball.quaternion.set(0, 0, 0, 1);
+    }
+
+    const poses = this.physics.pinPoses();
+    for (let index = 0; index < this.pinMeshes.length; index++) {
+      const render = this.pinMeshes[index]!;
+      const pose = poses[index];
+      if (pose === undefined) continue;
+      render.visible = pose.enabled;
+      render.position.set(pose.x, pose.y, pose.z);
+      render.quaternion.set(pose.qx, pose.qy, pose.qz, pose.qw);
+    }
+  }
+
+  private updateAimLine(): void {
+    const address =
+      this.mode === "address"
+        ? { x: this.lanePosition, y: BALL_RADIUS, z: ADDRESS_Z }
+        : this.physics.ballPosition();
+    const forwardX = Math.sin(this.aimAngle);
+    const forwardZ = Math.cos(this.aimAngle);
+    const length = 8;
+    this.aimLine.visible = this.mode === "address";
+    this.aimLine.position.set(
+      address.x + forwardX * (length / 2),
+      BALL_RADIUS + 0.02,
+      address.z + forwardZ * (length / 2),
+    );
+    this.aimLine.rotation.y = this.aimAngle;
+  }
+
+  // ------------------------------------------------------------------
+  // HUD
+  // ------------------------------------------------------------------
+
+  publish(): void {
+    const snapshot = this.match.snapshot();
+    const currentPlayer = this.match.currentPlayer;
+    const currentSnapshot = snapshot[this.match.currentPlayerIndex];
+    const scan = scanRolls(this.match.currentRolls());
+
+    updateHud({
+      playerName: currentPlayer.name,
+      playerIndex: this.match.currentPlayerIndex,
+      playerCount: this.match.playerCount,
+      playerBumpers: currentPlayer.bumpers,
+      frame: scan.currentFrame,
+      rollInFrame: scan.rollsInCurrentFrame + 1,
+      pinsStanding: this.physics.standingCount(),
+      pinRack: this.physics.standingPins(),
+      mode: this.mode,
+      message: this.lastRollMessage,
+      scoreboard: snapshot,
+      score: currentSnapshot?.score ?? 0,
+      aimDegrees: Math.round((this.aimAngle * 180) / Math.PI),
+      lanePosition: this.lanePosition,
+      shuffleLimit: SHUFFLE_LIMIT,
+      hook: this.hook,
+      cameraMode: this.cameraRig.mode,
+      final: this.match.matchComplete,
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Lifecycle
+  // ------------------------------------------------------------------
+
+  startAudio(): void {
+    this.audio.unlock();
+    this.commentary.unlock();
+  }
+
+  toggleAudio(): boolean {
+    const muted = this.audio.toggleMuted();
+    this.commentary.setMuted(muted);
+    updateHud({ audioMuted: muted });
+    return muted;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.viewport.renderer.setAnimationLoop(null);
+    this.audio.dispose();
+    this.commentary.dispose();
+    this.physics.dispose();
+    this.alley.dispose();
+    this.bowler.dispose();
+    for (const pin of this.pinMeshes) pin.geometry.dispose();
+    this.ball.geometry.dispose();
+    this.aimLine.geometry.dispose();
+    this.viewport.dispose();
+  }
+}
