@@ -93,11 +93,14 @@ spin ωx = v / r.
 
 ## Sound
 
-All sounds are **procedurally synthesized** (oscillators, seeded noise,
-envelopes, clusters, chimes) offline and rendered to **`.ogg`** (Vorbis)
-files, played with **Howler.js**. Sounds: throw, rolling (loop,
-speed-modulated), pin hit + clatter, pin storm, strike, spare, bumper,
-gutter, frame, game-over. Tournament-style **speech commentary** (browser
+Most sounds are **procedurally synthesized** (oscillators, seeded noise,
+envelopes, chimes) offline and rendered to **`.ogg`** (Vorbis) files,
+played with **Howler.js**. The pin hit + clatter + pin storm sounds
+(`pin-hit`, `pin-clatter-1/2/3`, `pin-strike`) are **royalty-free bowling
+pin effects** (CC0, freesound.org) converted to `.ogg` and shipped as-is.
+Sounds: throw, rolling (loop, speed-modulated), pin hit + clatter, pin
+storm, strike, spare, bumper, gutter, frame, game-over.
+Tournament-style **speech commentary** (browser
 speech synthesis, ar-golf tone-annotation `[[pitch rate]]a | b` segments)
 for match start, turns, frames, pinfall, strikes, spares, splits, gutters,
 missed spares, frame + match completion.

@@ -1,7 +1,9 @@
 /**
- * Game audio on Howler.js. Every sound is procedural — synthesized offline
- * by `scripts/render-sounds.mjs` and shipped as OGG files under
- * `public/sounds/`. Nothing requires network assets beyond shipped files.
+ * Game audio on Howler.js. Procedural sounds are synthesized offline by
+ * `scripts/render-sounds.mjs` and shipped as OGG files under
+ * `public/sounds/`; the pin hit/clatter/pin storm sounds are royalty-free
+ * bowling pin effects shipped as OGG. Nothing requires network assets
+ * beyond shipped files.
  *
  * Sounds: throw release, rolling (looping, speed-modulated), pin strikes
  * and clatter, bumper bounces, gutter, strike/spare fanfares, frame +

@@ -1,8 +1,10 @@
 /**
- * Renders every game sound procedurally to OGG Vorbis.
+ * Renders the procedural game sounds to OGG Vorbis.
  *
  * Pure-JS synthesis (oscillators, seeded noise, envelopes, simple filters,
- * struck-pin clusters, chimes) → temp WAV → `ffmpeg -c:a libvorbis`.
+ * chimes) → temp WAV → `ffmpeg -c:a libvorbis`.
+ * `pin-hit`, `pin-clatter-1/2/3` and `pin-strike` are no longer
+ * synthesized: they are royalty-free bowling pin effects, shipped as .ogg.
  * Output: `apps/bowling/public/sounds/<name>.ogg`.
  *
  * Run: `node scripts/render-sounds.mjs` (or `pnpm sound:render`).
@@ -150,7 +152,7 @@ function applyGain(signal, gain) {
 }
 
 // ---------------------------------------------------------------------------
-// Pin clatter: clustered micro-impacts with inharmonic pings.
+// Pin clack (used by the bumper rebound).
 // ---------------------------------------------------------------------------
 
 function pinClick(random, intensity = 1, brightness = 1) {
@@ -166,48 +168,6 @@ function pinClick(random, intensity = 1, brightness = 1) {
   );
   const filtered = highpass(lowpass(body, 3800 * brightness), 400);
   return applyGain(filtered, intensity);
-}
-
-function pinPing(random, freq, intensity = 1) {
-  const len = seconds(0.3);
-  const ping = applyEnvelope(
-    sine(len, freq * (0.95 + random() * 0.1)),
-    expDecay(len, 0.09),
-  );
-  return applyGain(ping, intensity * 0.35);
-}
-
-function clatter(
-  lengthSeconds,
-  random,
-  density,
-  intensity = 1,
-  brightness = 1,
-) {
-  const out = silence(lengthSeconds);
-  const total = seconds(lengthSeconds);
-  const clicks = Math.round(density * lengthSeconds);
-  // Clustered bursts rather than evenly spaced clicks.
-  let at = seconds(0.005);
-  for (let i = 0; i < clicks && at < total - seconds(0.05); i++) {
-    const click = pinClick(
-      random,
-      intensity * (0.5 + random() * 0.5),
-      brightness,
-    );
-    mix(out, click, at, 1);
-    // Pingy resonance on some strikes.
-    if (random() < 0.4) {
-      const ping = pinPing(random, 900 + random() * 2400, intensity);
-      mix(out, ping, at + seconds(0.004), 1);
-    }
-    // Bursts: short gaps inside clusters, longer between.
-    const inCluster = random() < 0.65;
-    at += inCluster
-      ? seconds(0.012 + random() * 0.03)
-      : seconds(0.05 + random() * 0.12);
-  }
-  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -285,30 +245,6 @@ function renderThrow(random) {
   return normalize(out, 0.8);
 }
 
-function renderPinHit(random) {
-  const out = silence(0.35);
-  mix(out, pinClick(random, 1.2, 1.1), seconds(0.002), 1);
-  mix(out, pinPing(random, 1300 + random() * 800, 1), seconds(0.004), 1);
-  mix(out, pinPing(random, 2600 + random() * 900, 0.6), seconds(0.008), 1);
-  return normalize(out, 0.85);
-}
-
-function renderClatter(random, seedShift = 0, density = 22, intensity = 1) {
-  void seedShift;
-  const out = clatter(0.65, random, density, intensity, 1);
-  return normalize(out, 0.85);
-}
-
-function renderPinStrike(random) {
-  const out = silence(1.2);
-  // Hard initial clack + dense scatter + ringing tail.
-  mix(out, pinClick(random, 1.3, 1.2), seconds(0.002), 1);
-  mix(out, clatter(0.9, random, 38, 1.1, 1.05), seconds(0.004), 1);
-  mix(out, pinPing(random, 1500, 0.8), seconds(0.01), 1);
-  mix(out, pinPing(random, 3100, 0.5), seconds(0.015), 1);
-  return normalize(out, 0.92);
-}
-
 function renderBumper(random) {
   const out = silence(0.32);
   const len = seconds(0.32);
@@ -352,8 +288,6 @@ function renderGutter(random) {
 
 function renderStrike(random) {
   const out = silence(1.3);
-  mix(out, pinClick(random, 1.3, 1.2), seconds(0.002), 1);
-  mix(out, clatter(0.5, random, 30, 0.9, 1.05), seconds(0.004), 1);
   // Neon fanfare arpeggio.
   mix(
     out,
@@ -366,8 +300,6 @@ function renderStrike(random) {
 
 function renderSpare(random) {
   const out = silence(0.9);
-  mix(out, pinClick(random, 1.1, 1.1), seconds(0.002), 1);
-  mix(out, clatter(0.35, random, 18, 0.7, 1), seconds(0.004), 1);
   mix(out, arpeggio([523.25, 783.99], 0.09, 0.7, random, 0.5), seconds(0.1), 1);
   return normalize(out, 0.85);
 }
@@ -439,11 +371,6 @@ function writeWav(path, samples) {
 
 const sounds = {
   throw: renderThrow,
-  "pin-hit": renderPinHit,
-  "pin-clatter-1": (r) => renderClatter(r, 1, 22, 1),
-  "pin-clatter-2": (r) => renderClatter(r, 2, 18, 0.9),
-  "pin-clatter-3": (r) => renderClatter(r, 3, 26, 1.05),
-  "pin-strike": renderPinStrike,
   bumper: renderBumper,
   gutter: renderGutter,
   strike: renderStrike,
