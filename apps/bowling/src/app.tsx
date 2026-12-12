@@ -251,6 +251,12 @@ export default function App() {
           onCycleCamera={() => world?.cycleCamera()}
           onCameraMode={(mode) => world?.setCameraMode(mode)}
           onToggleAudio={() => world?.toggleAudio()}
+          onConnectPhone={(url, transport) => {
+            poseAimEnabled = true;
+            poseShuffleEnabled = true;
+            setWebcamOn(true);
+            void tracker?.enablePhone(url, transport);
+          }}
           onLocalCamera={() => {
             poseAimEnabled = true;
             poseShuffleEnabled = true;

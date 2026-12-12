@@ -8,6 +8,8 @@ import { FullscreenButton } from "./FullscreenButton";
 import { CameraDialog } from "./CameraDialog";
 import { Toast } from "./Toast";
 
+import type { PhoneTransport } from "../camera/phone-camera";
+
 export interface HudProps {
   readonly onAim: (direction: number) => void;
   readonly onShuffle: (direction: number) => void;
@@ -19,6 +21,7 @@ export interface HudProps {
   readonly onCycleCamera: () => void;
   readonly onCameraMode: (mode: "address" | "chase" | "pinDeck") => void;
   readonly onToggleAudio: () => void;
+  readonly onConnectPhone: (url: string, transport: PhoneTransport) => void;
   readonly onLocalCamera: () => void;
   readonly onSimulated: () => void;
   readonly videoElement?: () => HTMLVideoElement | undefined;
@@ -365,6 +368,9 @@ export function Hud(props: HudProps) {
           <button type="button" class="action" onClick={props.onCycleCamera}>
             Camera
           </button>
+          <button type="button" class="action" onClick={() => setCameraOpen(true)}>
+            Webcam
+          </button>
           <button type="button" class="action" onClick={props.onToggleAudio}>
             {hud().audioMuted ? "Sound off" : "Sound on"}
           </button>
@@ -376,6 +382,7 @@ export function Hud(props: HudProps) {
       <Show when={cameraOpen()}>
         <CameraDialog
           onClose={() => setCameraOpen(false)}
+          onConnectPhone={props.onConnectPhone}
           onLocalCamera={props.onLocalCamera}
           onSimulated={props.onSimulated}
           videoElement={props.videoElement}

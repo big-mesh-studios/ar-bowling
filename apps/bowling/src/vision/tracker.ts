@@ -22,6 +22,12 @@ import {
   type TrackerStats,
   type VisionStatus,
 } from "@ar-bowling/vision";
+import {
+  connectPhoneCamera,
+  PhoneCameraError,
+  type PhoneCameraConnection,
+  type PhoneTransport,
+} from "../camera/phone-camera";
 import { PoseWorker, type PoseFrame } from "./pose-worker-client";
 
 export interface BowlingVisionHandlers {
@@ -65,6 +71,8 @@ export class BowlingVisionTracker {
   private sourceToken = 0;
   private video: HTMLVideoElement | undefined;
   private stream: MediaStream | undefined;
+  private phone: PhoneCameraConnection | undefined;
+  private phoneTransport: PhoneTransport | undefined;
   private capture: HTMLCanvasElement | undefined;
   private context: CanvasRenderingContext2D | null = null;
   private offscreen: OffscreenCanvas | undefined;
@@ -144,6 +152,56 @@ export class BowlingVisionTracker {
     return this.startForVideo(token);
   }
 
+  /**
+   * Connects to the Android phone camera at `baseUrl` (for example
+   * `http://192.168.1.42:8765`).
+   */
+  async enablePhone(
+    baseUrl: string,
+    transport: PhoneTransport = "webrtc",
+  ): Promise<VisionStatus> {
+    this.stopSimulatedIdle();
+    this.stopSource();
+    const token = this.sourceToken;
+    this.sourceKind = "phone";
+    this.setStatus("loading", "Connecting to the phone camera…");
+
+    let connection: PhoneCameraConnection;
+    try {
+      connection = await connectPhoneCamera(baseUrl, {
+        transport,
+        onStateChange: (state) => this.handlePhoneState(state),
+      });
+    } catch (error) {
+      if (token !== this.sourceToken) return this.mode;
+      const detail =
+        error instanceof PhoneCameraError
+          ? error.message
+          : `Could not connect to the phone camera: ${
+              error instanceof Error ? error.message : String(error)
+            }`;
+      const hint =
+        transport === "webrtc"
+          ? " If WebRTC stalls, try the JPEG fallback button."
+          : "";
+      this.failToSimulated(`${detail}${hint}`);
+      return this.mode;
+    }
+
+    if (token !== this.sourceToken) {
+      connection.close();
+      return this.mode;
+    }
+
+    this.phone = connection;
+    this.phoneTransport = connection.transport;
+    this.stream = connection.stream;
+    this.video = this.createVideo(connection.stream);
+    await this.video.play().catch(() => undefined);
+
+    return this.startForVideo(token);
+  }
+
   /** Release any source; keyboard/mouse/touch keep working. */
   useSimulated(): void {
     this.stopSource();
@@ -195,6 +253,11 @@ export class BowlingVisionTracker {
     this.worker = worker;
     this.setStatus("loading", messageFor("loading"));
 
+    const readyMessage =
+      this.sourceKind === "phone"
+        ? `Phone camera connected${this.phoneTransport === "jpeg" ? " (JPEG fallback)" : ""}. Pose tracking is live.`
+        : "Webcam connected. Pose tracking is live.";
+
     return worker
       .start(modelUrl)
       .then((ready) => {
@@ -202,10 +265,7 @@ export class BowlingVisionTracker {
           return this.mode;
         this.failures = 0;
         this.startedAt = performance.now();
-        this.setStatus(
-          "ready",
-          `Webcam connected. Pose tracking is live. (${ready.delegate})`,
-        );
+        this.setStatus("ready", `${readyMessage} (${ready.delegate})`);
         this.startSamplingLoop();
         return this.mode;
       })
@@ -400,6 +460,17 @@ export class BowlingVisionTracker {
     this.handlers.onStats?.(this.stats);
   }
 
+  private handlePhoneState(state: RTCPeerConnectionState): void {
+    if (this.sourceKind !== "phone") return;
+    if (state === "disconnected") {
+      this.setStatus("loading", "Phone camera disconnected — waiting to reconnect…");
+      return;
+    }
+    if (state === "failed" || state === "closed") {
+      this.failToSimulated("Phone camera connection lost.");
+    }
+  }
+
   private stopSource(): void {
     this.sourceToken += 1;
     this.stopSamplingLoop();
@@ -420,6 +491,10 @@ export class BowlingVisionTracker {
   }
 
   private stopCamera(): void {
+    const phone = this.phone;
+    this.phone = undefined;
+    this.phoneTransport = undefined;
+    phone?.close();
     for (const track of this.stream?.getTracks() ?? []) track.stop();
     this.stream = undefined;
     if (this.video !== undefined) {

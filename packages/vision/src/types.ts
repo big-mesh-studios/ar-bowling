@@ -21,7 +21,7 @@ export interface PoseDetection {
 }
 
 export type VisionStatus = "off" | "loading" | "ready" | "simulated" | "error";
-export type CameraSource = "none" | "local" | "simulated";
+export type CameraSource = "none" | "local" | "phone" | "simulated";
 
 export interface TrackerStats {
   readonly status: VisionStatus;

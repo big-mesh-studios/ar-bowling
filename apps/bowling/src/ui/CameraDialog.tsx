@@ -1,14 +1,35 @@
-/** Webcam pose controls dialog. */
+/** Webcam / phone camera pose controls dialog. */
 
-import { createSignal, onSettled, Show } from "solid-js";
+import { createSignal, For, onSettled, Show } from "solid-js";
+import { normalizePhoneUrl } from "../camera/phone-address";
+import type { PhoneTransport } from "../camera/phone-camera";
 import { hud } from "./state";
 
 export interface CameraDialogProps {
   readonly onClose: () => void;
+  readonly onConnectPhone: (url: string, transport: PhoneTransport) => void;
   readonly onLocalCamera: () => void;
   readonly onSimulated: () => void;
   readonly videoElement?: () => HTMLVideoElement | undefined;
 }
+
+const STORAGE_KEY = "ar-bowling.phoneUrl";
+
+const readStoredUrl = (): string => {
+  try {
+    return localStorage.getItem(STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+};
+
+const storeUrl = (url: string): void => {
+  try {
+    localStorage.setItem(STORAGE_KEY, url);
+  } catch {
+    // Private mode or locked-down storage policy.
+  }
+};
 
 const GESTURES = [
   "Raise either hand above your shoulder to start charging.",
@@ -20,7 +41,22 @@ const GESTURES = [
 
 export function CameraDialog(props: CameraDialogProps) {
   const [previewReady, setPreviewReady] = createSignal(false);
+  const [url, setUrl] = createSignal(readStoredUrl());
+  const [error, setError] = createSignal<string | undefined>();
   let previewBox: HTMLDivElement | undefined;
+
+  const connectPhone = (transport: PhoneTransport): void => {
+    const normalized = normalizePhoneUrl(url());
+    if (normalized === undefined) {
+      setError(
+        "Enter the phone URL shown by the app, e.g. http://192.168.1.42:8765.",
+      );
+      return;
+    }
+    storeUrl(normalized);
+    setError(undefined);
+    props.onConnectPhone(normalized, transport);
+  };
 
   onSettled(() => {
     // Move the tracker's hidden video into a visible preview while open.
@@ -56,7 +92,7 @@ export function CameraDialog(props: CameraDialogProps) {
     <div class="dialog-backdrop" onClick={props.onClose}>
       <div class="dialog-card" onClick={(event) => event.stopPropagation()}>
         <div class="dialog-head">
-          <h2>Webcam pose throwing</h2>
+          <h2>Camera pose controls</h2>
           <button
             type="button"
             class="icon-button"
@@ -82,10 +118,54 @@ export function CameraDialog(props: CameraDialogProps) {
             <span class="camera-placeholder">
               {hud().visionStatus === "ready"
                 ? "Camera live"
-                : "Connect your webcam to bowl with body motion"}
+                : "Connect a webcam or phone camera to bowl with body motion"}
             </span>
           </Show>
         </div>
+
+        <form
+          class="dialog-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            connectPhone("webrtc");
+          }}
+        >
+          <label class="field-label" for="phone-camera-url">
+            Phone camera URL
+          </label>
+          <input
+            id="phone-camera-url"
+            class="text-input"
+            value={url()}
+            onInput={(event) => {
+              setUrl(event.currentTarget.value);
+              setError(undefined);
+            }}
+            placeholder="http://192.168.1.42:8765"
+            autocomplete="off"
+            spellcheck={false}
+          />
+          <p class="dialog-note">
+            On your phone, open <strong>AR Golf Phone Cam</strong> and tap{" "}
+            <strong>Start WebRTC</strong> or <strong>Start JPEG fallback</strong>.
+            Both devices must be on the same Wi-Fi.
+          </p>
+          <Show when={error() !== undefined}>
+            <p class="dialog-error">{error()}</p>
+          </Show>
+          <div class="dialog-actions">
+            <button type="submit" class="action primary">
+              Connect WebRTC
+            </button>
+            <button
+              type="button"
+              class="action"
+              onClick={() => connectPhone("jpeg")}
+            >
+              JPEG fallback
+            </button>
+          </div>
+        </form>
 
         <ul class="gesture-list">
           <For each={GESTURES}>{(line) => <li>{line}</li>}</For>
@@ -94,10 +174,10 @@ export function CameraDialog(props: CameraDialogProps) {
         <div class="dialog-actions">
           <button
             type="button"
-            class="action primary"
+            class="action"
             onClick={props.onLocalCamera}
           >
-            Connect webcam
+            Use this PC's webcam
           </button>
           <button type="button" class="action" onClick={props.onSimulated}>
             Keyboard &amp; mouse
@@ -112,6 +192,3 @@ export function CameraDialog(props: CameraDialogProps) {
     </div>
   );
 }
-
-// `For` re-export shim (Solid 2 keeps For in solid-js).
-import { For } from "solid-js";

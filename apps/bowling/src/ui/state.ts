@@ -18,7 +18,7 @@ export interface ToastMessage {
 }
 
 export type VisionStatus = "off" | "loading" | "ready" | "simulated" | "error";
-export type CameraSource = "none" | "local" | "simulated";
+export type CameraSource = "none" | "local" | "phone" | "simulated";
 
 export interface HudState {
   readonly playerName: string;

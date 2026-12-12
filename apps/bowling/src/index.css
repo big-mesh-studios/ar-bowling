@@ -940,6 +940,42 @@ canvas {
   color: var(--kicker);
 }
 
+.dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.75rem;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.field-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--kicker);
+}
+.text-input {
+  width: 100%;
+  padding: 0.65rem 0.75rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(5, 6, 14, 0.8);
+  color: #eef2ff;
+  font: inherit;
+  font-size: 0.9rem;
+}
+.text-input:focus {
+  outline: 2px solid rgba(46, 123, 255, 0.5);
+  outline-offset: 1px;
+  border-color: rgba(46, 123, 255, 0.6);
+}
+.dialog-error {
+  margin: 0;
+  font-size: 0.78rem;
+  color: #ff9ab8;
+}
+
 .camera-fab {
   position: absolute;
   top: 0.9rem;
@@ -950,7 +986,10 @@ canvas {
   border-radius: 50%;
   border: 1px solid var(--panel-border);
   background: var(--panel);
-  display: none; /* camera button in HUD footer; keep FAB hidden on wide screens */
+  display: none; /* footer has the desktop Webcam button; fab is for small screens */
+  cursor: pointer;
+  font-size: 1rem;
+  line-height: 1;
 }
 
 /* Final overlay */
@@ -1038,6 +1077,7 @@ canvas {
     display: grid;
     place-items: center;
     right: 0.9rem;
-    top: 4.6rem;
+    top: auto;
+    bottom: 5.2rem;
   }
 }
