@@ -539,7 +539,7 @@ export class BowlingWorld {
         ? { x: this.lanePosition, y: BALL_RADIUS, z: ADDRESS_Z }
         : this.physics.ballPosition();
     const forwardX = Math.sin(this.aimAngle);
-    const forwardZ = Math.cos(this.aimAngle);
+    const forwardZ = -Math.cos(this.aimAngle);
     const length = 8;
     this.aimLine.visible = this.mode === "address";
     this.aimLine.position.set(
@@ -547,7 +547,7 @@ export class BowlingWorld {
       BALL_RADIUS + 0.02,
       address.z + forwardZ * (length / 2),
     );
-    this.aimLine.rotation.y = this.aimAngle;
+    this.aimLine.rotation.y = Math.PI - this.aimAngle;
   }
 
   // ------------------------------------------------------------------

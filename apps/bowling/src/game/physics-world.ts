@@ -19,6 +19,10 @@ import { BALL_RADIUS, PIN_SPOTS, PIN_HEIGHT } from "@ar-bowling/engine";
 // ---------------------------------------------------------------------------
 // Lane constants
 // ---------------------------------------------------------------------------
+//
+// Coordinate convention: foul line at Z = 0, bowler/approach at positive Z,
+// pins and ball roll toward negative Z. +X is the bowler's right when
+// looking down the lane (so it appears on the right of the screen).
 
 export const LANE_WIDTH = 1.055; // playing-surface width
 export const GUTTER_WIDTH = 0.23; // per side
@@ -26,13 +30,13 @@ export const GUTTER_DEPTH = 0.115; // radius of the half-pipe trough
 export const FOUL_LINE_Z = 0;
 export const HEADPIN_DISTANCE = 18.29;
 export const PIN_DECK_DEPTH = 0.86;
-export const PIN_DECK_END = HEADPIN_DISTANCE + PIN_DECK_DEPTH;
+export const PIN_DECK_END = -(HEADPIN_DISTANCE + PIN_DECK_DEPTH); // far end (negative Z)
 export const APPROACH_LENGTH = 7;
 export const BACK_WALL_MARGIN = 2.2;
 export const PIT_DEPTH = 1.0;
 
-export const LANE_START = -APPROACH_LENGTH;
-export const ADDRESS_Z = -0.35; // ball starts just behind the foul line
+export const LANE_START = APPROACH_LENGTH; // near end (positive Z, behind bowler)
+export const ADDRESS_Z = 0.35; // ball starts just behind the foul line
 export const BALL_START_Y = BALL_RADIUS;
 
 export const MIN_THROW_SPEED = 4.5; // m/s
@@ -49,7 +53,7 @@ export const LANE_PITCH = LANE_WIDTH + GUTTER_WIDTH * 2 + 0.44;
 // Bumper rails.
 const BUMPER_HEIGHT = 0.085;
 const BUMPER_THICKNESS = 0.03;
-const BUMPER_LENGTH = PIN_DECK_END + 1;
+const BUMPER_LENGTH = Math.abs(PIN_DECK_END) + 1;
 const BUMPER_X = LANE_HALF_WIDTH + BUMPER_THICKNESS / 2 + 0.002;
 
 // Pin standing thresholds.
@@ -130,7 +134,7 @@ function addGutterColliders(
   const centreX = side * (LANE_HALF_WIDTH + radius);
   const segments = 14;
   const thickness = 0.018;
-  const length = zEnd - zStart;
+  const length = Math.abs(zEnd - zStart);
   const centreZ = (zStart + zEnd) / 2;
 
   for (let index = 0; index < segments; index++) {
@@ -198,7 +202,7 @@ export class BowlingPhysics {
 
     const laneStart = LANE_START;
     const laneEnd = PIN_DECK_END;
-    const length = laneEnd - laneStart;
+    const length = laneStart - laneEnd;
     const lengthCentre = (laneStart + laneEnd) / 2;
     const totalHalfWidth = LANE_HALF_WIDTH + GUTTER_WIDTH;
 
@@ -234,10 +238,14 @@ export class BowlingPhysics {
     }
 
     // Kickbacks alongside the pin deck funnel pins back toward the deck.
-    const kickbackStart = HEADPIN_DISTANCE - 0.55;
+    const kickbackStart = -(HEADPIN_DISTANCE - 0.55);
     for (const side of [-1, 1] as const) {
       this.world.createCollider(
-        RAPIER.ColliderDesc.cuboid(0.025, 0.24, (PIN_DECK_END - kickbackStart) / 2)
+        RAPIER.ColliderDesc.cuboid(
+          0.025,
+          0.24,
+          Math.abs(PIN_DECK_END - kickbackStart) / 2,
+        )
           .setTranslation(
             side * (LANE_HALF_WIDTH + 0.03),
             0.24,
@@ -252,10 +260,10 @@ export class BowlingPhysics {
     // Pit behind the deck: a floor, side walls and a back wall. Anything that
     // leaves the deck drops in and settles here.
     const pitStart = PIN_DECK_END;
-    const pitEnd = PIN_DECK_END + BACK_WALL_MARGIN;
+    const pitEnd = PIN_DECK_END - BACK_WALL_MARGIN;
     const pitCentreZ = (pitStart + pitEnd) / 2;
     this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(totalHalfWidth, 0.05, (pitEnd - pitStart) / 2)
+      RAPIER.ColliderDesc.cuboid(totalHalfWidth, 0.05, Math.abs(pitEnd - pitStart) / 2)
         .setTranslation(0, -PIT_DEPTH - 0.05, pitCentreZ)
         .setFriction(0.5)
         .setRestitution(0.02),
@@ -266,7 +274,7 @@ export class BowlingPhysics {
         RAPIER.ColliderDesc.cuboid(
           0.04,
           PIT_DEPTH / 2 + 0.15,
-          (pitEnd - pitStart) / 2,
+          Math.abs(pitEnd - pitStart) / 2,
         )
           .setTranslation(
             side * (totalHalfWidth + 0.04),
@@ -443,7 +451,7 @@ export class BowlingPhysics {
     const originX = clamp(options.originX ?? 0, -SHUFFLE_LIMIT, SHUFFLE_LIMIT);
 
     const forwardX = Math.sin(aim);
-    const forwardZ = Math.cos(aim);
+    const forwardZ = -Math.cos(aim);
     const vx = forwardX * speed;
     const vz = forwardZ * speed;
 
@@ -453,7 +461,7 @@ export class BowlingPhysics {
     // ball its late lateral hook; positive hook curves to the bowler's right.
     const spin = speed / BALL_RADIUS;
     this.ballBody.setAngvel(
-      { x: spin, y: hook * 2.4, z: -hook * spin * 0.8 },
+      { x: -spin, y: hook * 2.4, z: -hook * spin * 0.8 },
       true,
     );
     this.lastHook = hook;
@@ -610,7 +618,7 @@ export class BowlingPhysics {
   /** Whether the ball has dropped into the pit behind the pin deck. */
   ballInPit(): boolean {
     const p = this.ballPosition();
-    return p.z > PIN_DECK_END - 0.05 && p.y < -0.2;
+    return p.z < PIN_DECK_END + 0.05 && p.y < -0.2;
   }
 
   // ------------------------------------------------------------------
@@ -654,7 +662,7 @@ export class BowlingPhysics {
     const ballDone =
       rollTime > MIN_ROLL_TIME &&
       (this.ballInPit() ||
-        (this.ballInGutter() && this.ballPosition().z > PIN_DECK_END - 0.1) ||
+        (this.ballInGutter() && this.ballPosition().z < PIN_DECK_END + 0.1) ||
         (this.ballInGutter() && this.stillFor > 0.25)) &&
       ballStill &&
       pinsStill;
@@ -682,7 +690,7 @@ export class BowlingPhysics {
   private applyHookForce(): void {
     if (!this.rollActive) return;
     const p = this.ballBody.translation();
-    if (p.z < 0 || p.z > HEADPIN_DISTANCE - 0.1) return;
+    if (p.z > 0 || p.z < -(HEADPIN_DISTANCE - 0.1)) return;
     if (Math.abs(p.x) > LANE_HALF_WIDTH) return;
     const v = this.ballBody.linvel();
     const speed = Math.hypot(v.x, v.z);

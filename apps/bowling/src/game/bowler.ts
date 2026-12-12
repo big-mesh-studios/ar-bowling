@@ -267,7 +267,8 @@ export class Bowler {
   place(x: number, aim: number, z: number): void {
     this.aim = aim;
     this.root.position.set(x, 0, z);
-    this.root.rotation.y = aim;
+    // Lane runs in -Z; rotation.y = PI faces local +Z toward world -Z.
+    this.root.rotation.y = Math.PI - aim;
   }
 
   setCharging(amount: number): void {

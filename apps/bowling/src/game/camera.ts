@@ -22,7 +22,7 @@ export class CameraRig {
   private readonly look = new Vector3();
   private readonly targetPosition = new Vector3();
   private readonly targetLook = new Vector3();
-  private readonly direction = new Vector3(0, 0, 1);
+  private readonly direction = new Vector3(0, 0, -1);
   private initialised = false;
   debugFrames = 0;
   debugDt = 0;
@@ -53,9 +53,9 @@ export class CameraRig {
     if (activeMode === "pinDeck") return this.pinDeck();
     this.mode = "address";
     const forwardX = Math.sin(aim + this.yaw * 0.5);
-    const forwardZ = Math.cos(aim + this.yaw * 0.5);
+    const forwardZ = -Math.cos(aim + this.yaw * 0.5);
     const rightX = Math.cos(aim);
-    const rightZ = -Math.sin(aim);
+    const rightZ = Math.sin(aim);
     // Stand well back and a little high, offset to one side so the avatar
     // frames the shot instead of blocking the lane.
     const back = 6.6 * this.zoom;
@@ -106,9 +106,9 @@ export class CameraRig {
     this.targetPosition.set(
       side * width,
       1.02 + this.pitch * 2.2,
-      HEADPIN_DISTANCE - 1.45,
+      -HEADPIN_DISTANCE + 1.45,
     );
-    this.targetLook.set(0, PIN_DECK_TARGET_Y, HEADPIN_DISTANCE + 0.62);
+    this.targetLook.set(0, PIN_DECK_TARGET_Y, -HEADPIN_DISTANCE - 0.62);
   }
 
   /** What the current phase wants when in auto mode. */

@@ -5,6 +5,10 @@
  * down the lane from the foul line. Four rows run parallel to the foul line;
  * each row is one `ROW_GAP` further down the lane. The triangle's sides are
  * `PIN_SPACING`, which puts `ROW_GAP = PIN_SPACING * sqrt(3) / 2`.
+ *
+ * Coordinate convention: the foul line is at Z = 0, the bowler stands at
+ * positive Z, and the pins/ball roll toward negative Z. +X is to the
+ * bowler's right when looking down the lane.
  */
 
 export const PIN_COUNT = 10;
@@ -36,7 +40,7 @@ export function pinLayout(headpinDistance = HEADPIN_DISTANCE): PinSpot[] {
   let pinNumber = 1;
   for (let row = 0; row < 4; row++) {
     const count = row + 1;
-    const z = headpinDistance + row * ROW_GAP;
+    const z = -(headpinDistance + row * ROW_GAP);
     const xStart = -((count - 1) * PIN_SPACING) / 2;
     for (let index = 0; index < count; index++) {
       spots.push({

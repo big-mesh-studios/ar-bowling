@@ -19,16 +19,16 @@ describe("pin layout", () => {
   it("places ten pins in a standard triangle", () => {
     expect(PIN_SPOTS).toHaveLength(PIN_COUNT);
     expect(PIN_SPOTS[0]).toMatchObject({ pinNumber: 1, x: 0 });
-    // Headpin at 60ft, foul line at z=0.
-    expect(PIN_SPOTS[0]!.z).toBeCloseTo(18.29, 5);
-    // Row 1: two pins ±half spacing, one row gap down.
+    // Headpin at 60ft down the lane (negative Z), foul line at z=0.
+    expect(PIN_SPOTS[0]!.z).toBeCloseTo(-18.29, 5);
+    // Row 1: two pins ±half spacing, one row gap further down the lane.
     expect(PIN_SPOTS[1]!.x).toBeCloseTo(-PIN_SPACING / 2, 9);
     expect(PIN_SPOTS[2]!.x).toBeCloseTo(PIN_SPACING / 2, 9);
-    expect(PIN_SPOTS[1]!.z).toBeCloseTo(18.29 + ROW_GAP, 9);
+    expect(PIN_SPOTS[1]!.z).toBeCloseTo(-(18.29 + ROW_GAP), 9);
     // Row 3: four pins, 1.5 spacing wide.
     expect(PIN_SPOTS[6]!.x).toBeCloseTo(-1.5 * PIN_SPACING, 9);
     expect(PIN_SPOTS[9]!.x).toBeCloseTo(1.5 * PIN_SPACING, 9);
-    expect(PIN_SPOTS[9]!.z).toBeCloseTo(18.29 + 3 * ROW_GAP, 9);
+    expect(PIN_SPOTS[9]!.z).toBeCloseTo(-(18.29 + 3 * ROW_GAP), 9);
     // Adjacent pins are one spacing apart.
     const dx = PIN_SPOTS[1]!.x - PIN_SPOTS[0]!.x;
     const dz = PIN_SPOTS[1]!.z - PIN_SPOTS[0]!.z;

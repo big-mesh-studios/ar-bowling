@@ -60,9 +60,9 @@ const LANE_CENTRES = [-2, -1, 0, 1, 2].map((index) => index * LANE_PITCH);
 const OUTER_LANE = LANE_CENTRES[LANE_CENTRES.length - 1]!;
 const BANK_EDGE = OUTER_LANE + GUTTER_OUTER_X;
 const WALL_X = BANK_EDGE + 1.05;
-const HALL_FRONT_Z = LANE_START - 1.1;
-const HALL_BACK_Z = PIN_DECK_END + BACK_WALL_MARGIN + 0.5;
-const HALL_LENGTH = HALL_BACK_Z - HALL_FRONT_Z;
+const HALL_FRONT_Z = LANE_START + 1.1;
+const HALL_BACK_Z = PIN_DECK_END - BACK_WALL_MARGIN - 0.5;
+const HALL_LENGTH = HALL_FRONT_Z - HALL_BACK_Z;
 const HALL_MID_Z = (HALL_FRONT_Z + HALL_BACK_Z) / 2;
 const CEILING_Y = 4.55;
 
@@ -75,7 +75,7 @@ const LANE_ACCENTS = [
 ] as const;
 
 /** Where the bowler stands / ball rests along Z. */
-export const BOWLER_Z = ADDRESS_Z - 1.05;
+export const BOWLER_Z = ADDRESS_Z + 1.05;
 
 /** Sideways offset of the avatar from the ball, standing on the approach. */
 export const BOWLER_OFFSET_X = -0.86;
@@ -182,10 +182,10 @@ class PinSetter {
 
     // Uprights and top beam.
     const postX = LANE_HALF_WIDTH + 0.05;
-    box(this.group, 0.08, 3.05, 0.1, frame, -postX, 1.5, PIN_DECK_END + 0.07);
-    box(this.group, 0.08, 3.05, 0.1, frame, postX, 1.5, PIN_DECK_END + 0.07);
-    box(this.group, postX * 2 + 0.1, 0.11, 0.13, frame, 0, 3.02, PIN_DECK_END + 0.07);
-    box(this.group, postX * 2 - 0.1, 0.02, 0.03, trim, 0, 2.955, PIN_DECK_END + 0.02);
+    box(this.group, 0.08, 3.05, 0.1, frame, -postX, 1.5, PIN_DECK_END - 0.07);
+    box(this.group, 0.08, 3.05, 0.1, frame, postX, 1.5, PIN_DECK_END - 0.07);
+    box(this.group, postX * 2 + 0.1, 0.11, 0.13, frame, 0, 3.02, PIN_DECK_END - 0.07);
+    box(this.group, postX * 2 - 0.1, 0.02, 0.03, trim, 0, 2.955, PIN_DECK_END - 0.02);
 
     // Carriage that carries the pin gripper down onto the deck.
     const carriageBody = box(
@@ -212,13 +212,13 @@ class PinSetter {
         0,
       );
     }
-    this.carriage.position.set(0, 2.3, PIN_DECK_END - 0.12);
+    this.carriage.position.set(0, 2.3, PIN_DECK_END + 0.12);
     this.group.add(this.carriage);
 
     // A pair of thin cables from the beam to the carriage.
     const cable = glow(0x9fb4d6, 0.55);
-    box(this.group, 0.012, 0.74, 0.012, cable, -0.34, 2.66, PIN_DECK_END - 0.12);
-    box(this.group, 0.012, 0.74, 0.012, cable, 0.34, 2.66, PIN_DECK_END - 0.12);
+    box(this.group, 0.012, 0.74, 0.012, cable, -0.34, 2.66, PIN_DECK_END + 0.12);
+    box(this.group, 0.012, 0.74, 0.012, cable, 0.34, 2.66, PIN_DECK_END + 0.12);
 
     // Sweep rake. It lives just above the standing pins and slides forward
     // when a rack is swept.
@@ -226,12 +226,12 @@ class PinSetter {
     box(this.rake, LANE_WIDTH + 0.05, 0.018, 0.022, trim, 0, 0.045, 0);
     box(this.rake, 0.05, 0.28, 0.07, metal(0x121827, 0.4), -0.58, 0.12, 0);
     box(this.rake, 0.05, 0.28, 0.07, metal(0x121827, 0.4), 0.58, 0.12, 0);
-    this.rake.position.set(0, 0.5, PIN_DECK_END + 0.03);
+    this.rake.position.set(0, 0.5, PIN_DECK_END - 0.03);
     this.group.add(this.rake);
 
     // Little status lamps on the beam.
-    box(this.group, 0.08, 0.035, 0.025, glow(0x22ff88), -0.65, 3.13, PIN_DECK_END + 0.01);
-    box(this.group, 0.08, 0.035, 0.025, glow(0xff3355), 0.65, 3.13, PIN_DECK_END + 0.01);
+    box(this.group, 0.08, 0.035, 0.025, glow(0x22ff88), -0.65, 3.13, PIN_DECK_END - 0.01);
+    box(this.group, 0.08, 0.035, 0.025, glow(0xff3355), 0.65, 3.13, PIN_DECK_END - 0.01);
   }
 
   cycle(): void {
@@ -244,15 +244,15 @@ class PinSetter {
     this.progress = Math.min(1, this.progress + dt / 2.6);
     const t = this.progress;
 
-    // Rake out, rake back, carriage down, carriage up.
-    let rakeZ = PIN_DECK_END + 0.03;
+    // Rake out (toward bowler/+Z), rake back, carriage down, carriage up.
+    let rakeZ = PIN_DECK_END - 0.03;
     let carriageY = 2.3;
     if (t < 0.34) {
       const p = smoothstep(t / 0.34);
-      rakeZ = PIN_DECK_END + 0.03 - p * (PIN_DECK_DEPTH + 1.05);
+      rakeZ = PIN_DECK_END - 0.03 + p * (PIN_DECK_DEPTH + 1.05);
     } else if (t < 0.56) {
       const p = smoothstep((t - 0.34) / 0.22);
-      rakeZ = HEADPIN_DISTANCE - 1.02 + p * (PIN_DECK_DEPTH + 1.05);
+      rakeZ = -(HEADPIN_DISTANCE - 1.02) - p * (PIN_DECK_DEPTH + 1.05);
     } else if (t < 0.78) {
       const p = smoothstep((t - 0.56) / 0.22);
       carriageY = 2.3 - p * 0.92;
@@ -265,7 +265,7 @@ class PinSetter {
     this.carriage.position.y = carriageY;
     if (t >= 1) {
       this.active = false;
-      this.rake.position.z = PIN_DECK_END + 0.03;
+      this.rake.position.z = PIN_DECK_END - 0.03;
       this.carriage.position.y = 2.3;
     }
   }
@@ -321,18 +321,19 @@ export class Alley {
     approachMaterial.colorNode = (builder) =>
       texture(builder.sampler("approachWood", () => approachWood), uv()).xyz;
 
-    const laneSlab = new BoxGeometry(LANE_WIDTH + 0.05, 0.14, PIN_DECK_END);
+    const laneLength = Math.abs(PIN_DECK_END);
+    const laneSlab = new BoxGeometry(LANE_WIDTH + 0.05, 0.14, laneLength);
     const gutterGeometry = new CylinderGeometry(
       GUTTER_WIDTH / 2,
       GUTTER_WIDTH / 2,
-      PIN_DECK_END,
+      laneLength,
       24,
       1,
       true,
       0,
       Math.PI,
     );
-    const lanePlane = makePlaneGeometry(LANE_WIDTH, PIN_DECK_END);
+    const lanePlane = makePlaneGeometry(LANE_WIDTH, laneLength);
     const approachPlane = makePlaneGeometry(
       BANK_EDGE * 2 + 0.6,
       APPROACH_LENGTH + 1.4,
@@ -351,7 +352,7 @@ export class Alley {
     // line, so the bowler always has boards underfoot.
     const approachDepth = APPROACH_LENGTH + 1.4;
     const approach = new Mesh(approachPlane, approachMaterial);
-    approach.position.set(0, 0.001, 0.15 - approachDepth / 2);
+    approach.position.set(0, 0.001, -0.15 + approachDepth / 2);
     approach.rotation.x = -Math.PI / 2;
     this.group.add(approach);
     box(
@@ -362,7 +363,7 @@ export class Alley {
       slabMaterial,
       0,
       -0.072,
-      0.15 - approachDepth / 2,
+      -0.15 + approachDepth / 2,
     );
 
     const pinGeometry = createPinGeometry();
@@ -426,13 +427,13 @@ export class Alley {
 
     const points: readonly [number, number, number, number, number, number][] = [
       // x, y, z, colour, intensity, distance
-      [0, 3.6, -3.2, NEON.warmWhite, 5, 9],
-      [0, 3.5, 5.2, 0x9fc4ff, 20, 18],
-      [-2.4, 3.3, 9.4, NEON.neonPink, 18, 16],
-      [2.4, 3.3, 9.4, NEON.aqua, 18, 16],
-      [0, 2.7, PIN_DECK_END - 1.2, NEON.warmWhite, 18, 13],
-      [0, 3.0, PIN_DECK_END + 1.8, NEON.violet, 12, 14],
-      [1.6, 1.35, -4.6, NEON.electricBlue, 2.4, 6],
+      [0, 3.6, 3.2, NEON.warmWhite, 5, 9],
+      [0, 3.5, -5.2, 0x9fc4ff, 20, 18],
+      [-2.4, 3.3, -9.4, NEON.neonPink, 18, 16],
+      [2.4, 3.3, -9.4, NEON.aqua, 18, 16],
+      [0, 2.7, PIN_DECK_END + 1.2, NEON.warmWhite, 18, 13],
+      [0, 3.0, PIN_DECK_END - 1.8, NEON.violet, 12, 14],
+      [1.6, 1.35, 4.6, NEON.electricBlue, 2.4, 6],
     ];
     for (const [x, y, z, colour, intensity, distance] of points) {
       const light = new PointLight(colour, intensity, distance, 1.7);
@@ -481,7 +482,7 @@ export class Alley {
 
     // Lane markings: foul line, dots, arrows and a lit pin-deck border.
     const inlay = glow(0x9fe7ff, 0.9);
-    box(this.group, LANE_WIDTH, 0.006, 0.045, glow(NEON.neonPink), centre, 0.008, 0.02);
+    box(this.group, LANE_WIDTH, 0.006, 0.045, glow(NEON.neonPink), centre, 0.008, -0.02);
     // Locator dots down the lane.
     for (let index = -2; index <= 2; index++) {
       box(
@@ -492,7 +493,7 @@ export class Alley {
         inlay,
         centre + index * 0.19,
         0.008,
-        2.15,
+        -2.15,
       );
     }
     // Aiming arrows.
@@ -505,11 +506,11 @@ export class Alley {
         inlay,
         centre + index * 0.105,
         0.008,
-        4.65,
+        -4.65,
       );
     }
     // Run-up locator dots on the approach, behind the foul line.
-    for (const z of [-1.7, -3.4]) {
+    for (const z of [1.7, 3.4]) {
       for (let index = -2; index <= 2; index++) {
         box(
           this.group,
@@ -535,7 +536,7 @@ export class Alley {
     deck.position.set(
       centre,
       0.004,
-      HEADPIN_DISTANCE - 0.12 + (PIN_DECK_DEPTH + 0.12) / 2,
+      -(HEADPIN_DISTANCE - 0.12 + (PIN_DECK_DEPTH + 0.12) / 2),
     );
     deck.rotation.x = -Math.PI / 2;
     this.group.add(deck);
@@ -549,7 +550,7 @@ export class Alley {
       border,
       centre,
       0.015,
-      PIN_DECK_END - 0.02,
+      PIN_DECK_END + 0.02,
     );
     box(
       this.group,
@@ -559,7 +560,7 @@ export class Alley {
       border,
       centre - LANE_HALF_WIDTH - 0.04,
       0.015,
-      HEADPIN_DISTANCE + PIN_DECK_DEPTH / 2 - 0.1,
+      -(HEADPIN_DISTANCE + PIN_DECK_DEPTH / 2 - 0.1),
     );
     box(
       this.group,
@@ -569,7 +570,7 @@ export class Alley {
       border,
       centre + LANE_HALF_WIDTH + 0.04,
       0.015,
-      HEADPIN_DISTANCE + PIN_DECK_DEPTH / 2 - 0.1,
+      -(HEADPIN_DISTANCE + PIN_DECK_DEPTH / 2 - 0.1),
     );
 
     // Pin spots: a faint ring under each standing pin, like deck markings.
@@ -600,18 +601,19 @@ export class Alley {
   private buildSeparators(): void {
     const rail = metal(0x0e1420, 0.4);
     const count = LANE_CENTRES.length + 1;
+    const length = Math.abs(PIN_DECK_END) - 0.05;
     for (let index = 0; index < count; index++) {
       const x = (index - count / 2 + 0.5) * LANE_PITCH;
       const accent = LANE_ACCENTS[index % LANE_ACCENTS.length]!;
-      box(this.group, 0.16, 0.09, PIN_DECK_END - 0.05, rail, x, 0.045, PIN_DECK_END / 2);
-      box(this.group, 0.03, 0.008, PIN_DECK_END - 0.05, glow(accent), x, 0.094, PIN_DECK_END / 2);
+      box(this.group, 0.16, 0.09, length, rail, x, 0.045, PIN_DECK_END / 2);
+      box(this.group, 0.03, 0.008, length, glow(accent), x, 0.094, PIN_DECK_END / 2);
     }
   }
 
   private buildMaskingUnit(): void {
     const backPanel = dark(0x080a12, 0.9);
     const panelMaterial = dark(0x0c101c, 0.8);
-    const maskZ = PIN_DECK_END + 0.42;
+    const maskZ = PIN_DECK_END - 0.42;
 
     for (let index = 0; index < LANE_CENTRES.length; index++) {
       const centre = LANE_CENTRES[index]!;
@@ -665,7 +667,16 @@ export class Alley {
           map: sign,
           side: 2,
         });
-        plane(this.group, 0.72, 0.72, signMaterial, centre, 2.3, maskZ - 0.075);
+        const signMesh = plane(
+          this.group,
+          0.72,
+          0.72,
+          signMaterial,
+          centre,
+          2.3,
+          maskZ + 0.075,
+        );
+        signMesh.scale.x = -1;
       }
 
       // A warm pin-deck light under each masking unit.
@@ -677,12 +688,12 @@ export class Alley {
         glow(NEON.warmWhite),
         centre,
         1.1,
-        maskZ - 0.1,
+        maskZ + 0.1,
       );
     }
 
     // The wall behind the pit / under the masking units.
-    box(this.group, WALL_X * 2, 5.2, 0.2, backPanel, 0, 2.6, maskZ + 0.8);
+    box(this.group, WALL_X * 2, 5.2, 0.2, backPanel, 0, 2.6, maskZ - 0.8);
     box(
       this.group,
       WALL_X * 2,
@@ -691,7 +702,7 @@ export class Alley {
       metal(0x131a28, 0.4),
       0,
       4.45,
-      maskZ + 0.7,
+      maskZ - 0.7,
     );
     // Pit darkness: a low black skirt reads as the drop-off behind the deck.
     box(
@@ -702,7 +713,7 @@ export class Alley {
       dark(0x03050a, 1),
       0,
       -0.55,
-      PIN_DECK_END + 0.06,
+      PIN_DECK_END - 0.06,
     );
   }
 
@@ -743,7 +754,7 @@ export class Alley {
       );
 
       // Acoustic / sponsor panels break up the long black wall.
-      for (let z = HALL_FRONT_Z + 2; z < HALL_BACK_Z - 1; z += 4.1) {
+      for (let z = HALL_FRONT_Z - 2; z > HALL_BACK_Z + 1; z -= 4.1) {
         const accent =
           LANE_ACCENTS[
             Math.abs(Math.round(z)) % LANE_ACCENTS.length
@@ -781,7 +792,7 @@ export class Alley {
       }
 
       // Vertical neon pylons at the far end.
-      for (const z of [PIN_DECK_END + 1.4, PIN_DECK_END + 3.0]) {
+      for (const z of [PIN_DECK_END - 1.4, PIN_DECK_END - 3.0]) {
         const pylon = new Mesh(
           new CylinderGeometry(0.045, 0.045, 3.4, 10),
           glow(side < 0 ? NEON.aqua : NEON.neonPink),
@@ -806,21 +817,21 @@ export class Alley {
     );
 
     const beam = metal(0x0d1220, 0.55);
-    for (let z = HALL_FRONT_Z + 2; z < HALL_BACK_Z; z += 4.0) {
+    for (let z = HALL_FRONT_Z - 2; z > HALL_BACK_Z; z -= 4.0) {
       box(this.group, WALL_X * 2, 0.16, 0.12, beam, 0, CEILING_Y - 0.12, z);
     }
 
     // Hanging fixtures over the lanes, with glowing diffusers.
     const housing = metal(0x111827, 0.45);
     for (const centre of LANE_CENTRES) {
-      for (const z of [1.6, 7.4, 13.2, PIN_DECK_END - 2.4]) {
+      for (const z of [-1.6, -7.4, -13.2, PIN_DECK_END + 2.4]) {
         box(this.group, 0.78, 0.09, 0.34, housing, centre, CEILING_Y - 0.42, z);
         box(
           this.group,
           0.68,
           0.025,
           0.26,
-          glow(z > PIN_DECK_END - 3 ? NEON.warmWhite : 0xd9e6ff, 0.92),
+          glow(Math.abs(z - PIN_DECK_END) < 3 ? NEON.warmWhite : 0xd9e6ff, 0.92),
           centre,
           CEILING_Y - 0.47,
           z,
@@ -834,7 +845,7 @@ export class Alley {
     const rail = metal(0x111a29, 0.28);
     const chrome = metal(0x6e829e, 0.18);
     const accent = glow(NEON.aqua);
-    const z = -2.3;
+    const z = 2.3;
 
     box(this.group, 0.34, 0.28, 1.5, rail, x, 0.2, z);
     box(this.group, 0.6, 0.08, 1.62, chrome, x, 0.55, z);
@@ -843,9 +854,9 @@ export class Alley {
     box(this.group, 0.07, 0.1, 1.62, chrome, x + 0.25, 0.64, z);
 
     // The return hood at the far end, where the ball comes back from the pit.
-    box(this.group, 0.58, 0.45, 0.6, metal(0x0d1420, 0.35), x, 0.86, z - 1.05);
-    box(this.group, 0.5, 0.035, 0.5, glow(NEON.neonPink), x, 0.8, z - 1.06);
-    box(this.group, 0.28, 0.18, 0.04, glow(NEON.warmWhite), x, 0.9, z - 1.34);
+    box(this.group, 0.58, 0.45, 0.6, metal(0x0d1420, 0.35), x, 0.86, z + 1.05);
+    box(this.group, 0.5, 0.035, 0.5, glow(NEON.neonPink), x, 0.8, z + 1.06);
+    box(this.group, 0.28, 0.18, 0.04, glow(NEON.warmWhite), x, 0.9, z + 1.34);
 
     const ballColours = [NEON.electricBlue, NEON.neonPink, NEON.laserYellow, NEON.violet];
     const sphere = new SphereGeometry(0.109, 24, 16);
@@ -857,13 +868,13 @@ export class Alley {
         metalness: 0.35,
       });
       const ball = new Mesh(sphere, material);
-      ball.position.set(x - 0.08 + index * 0.08, 0.72, z - 0.42 + index * 0.42);
+      ball.position.set(x - 0.08 + index * 0.08, 0.72, z + 0.42 - index * 0.42);
       this.group.add(ball);
     }
 
     // Small scoring console between the return and the lane.
-    box(this.group, 0.45, 0.55, 0.5, metal(0x111827, 0.5), x + 0.55, 0.28, z - 0.2);
-    box(this.group, 0.36, 0.02, 0.38, glow(NEON.electricBlue, 0.85), x + 0.55, 0.56, z - 0.2);
+    box(this.group, 0.45, 0.55, 0.5, metal(0x111827, 0.5), x + 0.55, 0.28, z + 0.2);
+    box(this.group, 0.36, 0.02, 0.38, glow(NEON.electricBlue, 0.85), x + 0.55, 0.56, z + 0.2);
   }
 
   private buildBackFeature(): void {
@@ -881,7 +892,16 @@ export class Alley {
         map: sign,
         side: 2,
       });
-      plane(this.group, 5.6, 1.4, material, 0, 3.95, PIN_DECK_END + BACK_WALL_MARGIN + 0.52);
+      const signMesh = plane(
+        this.group,
+        5.6,
+        1.4,
+        material,
+        0,
+        3.95,
+        PIN_DECK_END - BACK_WALL_MARGIN - 0.52,
+      );
+      signMesh.scale.x = -1;
     }
 
     // Neon arches flanking the sign.
@@ -890,7 +910,7 @@ export class Alley {
         new CylinderGeometry(0.025, 0.025, 2.1, 8),
         glow(side < 0 ? NEON.neonPink : NEON.aqua),
       );
-      ring.position.set(side * 3.25, 3.3, PIN_DECK_END + BACK_WALL_MARGIN + 0.5);
+      ring.position.set(side * 3.25, 3.3, PIN_DECK_END - BACK_WALL_MARGIN - 0.5);
       this.group.add(ring);
     }
   }
