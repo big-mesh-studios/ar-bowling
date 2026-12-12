@@ -100,6 +100,20 @@ function box(
   return mesh;
 }
 
+function makePlaneGeometry(width: number, height: number): PlaneGeometry {
+  const geometry = new PlaneGeometry(width, height);
+  const uv = geometry.getAttribute("uv");
+  if (uv !== undefined) {
+    // PlaneGeometry writes v upside down; flip it so textures read upright.
+    const array = new Float32Array(uv.array);
+    for (let index = 0; index < uv.count; index++) {
+      array[index * uv.itemSize + 1] = 1 - array[index * uv.itemSize + 1];
+    }
+    uv.setArray(array);
+  }
+  return geometry;
+}
+
 function plane(
   group: Group,
   width: number,
@@ -111,7 +125,7 @@ function plane(
   rotationX = 0,
   rotationY = 0,
 ): Mesh {
-  const mesh = new Mesh(new PlaneGeometry(width, height), material);
+  const mesh = new Mesh(makePlaneGeometry(width, height), material);
   mesh.position.set(x, y, z);
   mesh.rotation.x = rotationX;
   mesh.rotation.y = rotationY;
@@ -318,8 +332,8 @@ export class Alley {
       0,
       Math.PI,
     );
-    const lanePlane = new PlaneGeometry(LANE_WIDTH, PIN_DECK_END);
-    const approachPlane = new PlaneGeometry(
+    const lanePlane = makePlaneGeometry(LANE_WIDTH, PIN_DECK_END);
+    const approachPlane = makePlaneGeometry(
       BANK_EDGE * 2 + 0.6,
       APPROACH_LENGTH + 1.4,
     );
@@ -516,7 +530,7 @@ export class Alley {
       transparent: true,
       opacity: 0.42,
     });
-    const deckPlane = new PlaneGeometry(LANE_WIDTH + 0.1, PIN_DECK_DEPTH + 0.12);
+    const deckPlane = makePlaneGeometry(LANE_WIDTH + 0.1, PIN_DECK_DEPTH + 0.12);
     const deck = new Mesh(deckPlane, deckTint);
     deck.position.set(
       centre,
