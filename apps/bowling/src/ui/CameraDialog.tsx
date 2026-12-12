@@ -54,6 +54,25 @@ export function CameraDialog(props: CameraDialogProps) {
       return;
     }
     storeUrl(normalized);
+
+    // A phone camera server is plain HTTP on the LAN. Browsers block HTTPS pages
+    // from reaching HTTP URLs (mixed content), so drop the page back to HTTP.
+    if (window.location.protocol === "https:" && normalized.startsWith("http://")) {
+      try {
+        sessionStorage.setItem(
+          "ar-bowling.pendingPhoneConnect",
+          JSON.stringify({ url: normalized, transport }),
+        );
+      } catch {
+        // Ignore storage failures; the URL is still saved for manual retry.
+      }
+      setError("Reloading this page over HTTP (required to reach a LAN phone camera)…");
+      const httpUrl = new URL(window.location.href);
+      httpUrl.protocol = "http:";
+      window.location.href = httpUrl.toString();
+      return;
+    }
+
     setError(undefined);
     props.onConnectPhone(normalized, transport);
   };

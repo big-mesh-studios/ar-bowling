@@ -210,7 +210,34 @@ export default function App() {
         if (poseAimEnabled) world.setAim(aim);
       },
     });
-    tracker.useSimulated();
+
+    // If we dropped from HTTPS to HTTP to allow a LAN phone camera connection,
+    // resume the pending connect automatically.
+    let pendingPhoneConnect = false;
+    try {
+      const raw = sessionStorage.getItem("ar-bowling.pendingPhoneConnect");
+      if (raw !== null) {
+        sessionStorage.removeItem("ar-bowling.pendingPhoneConnect");
+        const pending = JSON.parse(raw) as {
+          url?: unknown;
+          transport?: unknown;
+        };
+        if (typeof pending.url === "string") {
+          const transport = pending.transport === "jpeg" ? "jpeg" : "webrtc";
+          pendingPhoneConnect = true;
+          poseAimEnabled = true;
+          poseShuffleEnabled = true;
+          setWebcamOn(true);
+          void tracker.enablePhone(pending.url, transport);
+        }
+      }
+    } catch {
+      // Ignore malformed pending connect state.
+    }
+
+    if (!pendingPhoneConnect) {
+      tracker.useSimulated();
+    }
 
     return () => {
       disposed = true;
