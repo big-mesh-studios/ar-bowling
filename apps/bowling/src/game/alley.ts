@@ -1,13 +1,15 @@
 /**
  * Neon Lanes — the room.
  *
- * Five tournament lanes share a dark, glossy alley: warm wood boards under
+ * Ten tournament lanes share a dark, glossy alley: warm wood boards under
  * cold neon, masked pin decks with glowing lane numbers, a pin setter over
- * every deck, a pit behind the pins, and a proper ball-return station at the
- * approach. The centre lane is the playable one; the rest are dressing.
+ * every deck, a pit behind the pins, and a double-sided ball return between
+ * each pair of lanes. The fifth lane is the playable one; the rest are
+ * dressing.
  *
- * Everything is procedural (no external models or image assets), and the
- * expensive shared geometry is built once and reused across lanes.
+ * Everything is procedural (no external models or image assets). Repeated
+ * details — deck spots, dressing pins, ceiling fixtures and the ball returns —
+ * are drawn with instancing so ten lanes still cost only a few draw calls.
  */
 
 import {
@@ -15,9 +17,12 @@ import {
   BoxGeometry,
   BufferGeometry,
   CircleGeometry,
+  Color,
   CylinderGeometry,
   DirectionalLight,
   Group,
+  InstancedMesh,
+  Matrix4,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
@@ -40,6 +45,7 @@ import {
   GUTTER_WIDTH,
   HEADPIN_DISTANCE,
   LANE_HALF_WIDTH,
+  LANE_GAP,
   LANE_PITCH,
   LANE_START,
   LANE_WIDTH,
@@ -57,10 +63,23 @@ export const NEON = {
   warmWhite: 0xffe6b0,
 } as const;
 
-const LANE_CENTRES = [-2, -1, 0, 1, 2].map((index) => index * LANE_PITCH);
-const OUTER_LANE = LANE_CENTRES[LANE_CENTRES.length - 1]!;
+const LANE_COUNT = 10;
+// Lane 5 is the live lane. The bank is built symmetrically, then the whole
+// alley group is shifted so this lane sits at x = 0.
+const LIVE_LANE_INDEX = 4;
+const LANE_CENTRES = Array.from(
+  { length: LANE_COUNT },
+  (_, index) => (index - (LANE_COUNT - 1) / 2) * LANE_PITCH,
+);
+const OUTER_LANE = Math.max(...LANE_CENTRES.map(Math.abs));
 const BANK_EDGE = OUTER_LANE + GUTTER_OUTER_X;
 const WALL_X = BANK_EDGE + 1.05;
+
+/** One shared double-sided ball return between each pair of lanes. */
+const BALL_RETURN_CENTRES = Array.from(
+  { length: LANE_COUNT / 2 },
+  (_, pair) => (LANE_CENTRES[pair * 2]! + LANE_CENTRES[pair * 2 + 1]!) / 2,
+);
 const HALL_FRONT_Z = LANE_START + 1.1;
 const HALL_BACK_Z = PIN_DECK_END - BACK_WALL_MARGIN - 0.5;
 const HALL_LENGTH = HALL_FRONT_Z - HALL_BACK_Z;
@@ -281,9 +300,15 @@ export class Alley {
   private readonly setter: PinSetter;
   private readonly textures: Texture[] = [];
   private readonly geometries: BufferGeometry[] = [];
+  private readonly pinSpotPositions: { x: number; y: number; z: number }[] = [];
+  private readonly dressingPinPositions: { x: number; y: number; z: number }[] =
+    [];
 
   constructor() {
     this.group.name = "neon-lanes-alley";
+    // The bank is laid out symmetrically; shift it so the live lane (one of
+    // the two middle lanes) lines up with the physics lane at x = 0.
+    this.group.position.x = LANE_PITCH / 2;
     this.buildLighting();
 
     const laneWood = makeWoodTexture({
@@ -375,19 +400,18 @@ export class Alley {
         laneSlab,
         gutterGeometry,
         lanePlane,
-        pinGeometry,
-        pinMaterial,
       );
     }
 
+    this.buildPinDressing(pinGeometry, pinMaterial);
     this.buildSeparators();
     this.buildMaskingUnit();
     this.buildSideWalls();
     this.buildCeiling();
-    this.buildBallReturn();
+    this.buildBallReturns();
     this.buildBackFeature();
 
-    this.setter = new PinSetter(0, NEON.aqua);
+    this.setter = new PinSetter(LANE_CENTRES[LIVE_LANE_INDEX]!, NEON.aqua);
     this.group.add(this.setter.group);
   }
 
@@ -402,6 +426,34 @@ export class Alley {
   dispose(): void {
     for (const texture of this.textures) texture.dispose();
     for (const geometry of this.geometries) geometry.dispose();
+  }
+
+  /**
+   * Adds one InstancedMesh covering every position. The instances never move,
+   * so their matrix buffer is uploaded once at build time.
+   */
+  private addInstances(
+    name: string,
+    geometry: BufferGeometry,
+    material: Material,
+    positions: readonly (readonly [number, number, number])[],
+    rotationX = 0,
+  ): InstancedMesh {
+    const mesh = new InstancedMesh(geometry, material, positions.length);
+    mesh.name = name;
+    const matrix = new Matrix4();
+    const rotation = new Matrix4().makeRotationX(rotationX);
+    for (let index = 0; index < positions.length; index++) {
+      const position = positions[index]!;
+      matrix
+        .makeTranslation(position[0], position[1], position[2])
+        .multiply(rotation);
+      mesh.setMatrixAt(index, matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    this.geometries.push(geometry);
+    this.group.add(mesh);
+    return mesh;
   }
 
   // ------------------------------------------------------------------
@@ -423,6 +475,9 @@ export class Alley {
       [0, 3.5, -5.2, 0x9fc4ff, 20, 18],
       [-2.4, 3.3, -9.4, NEON.neonPink, 18, 16],
       [2.4, 3.3, -9.4, NEON.aqua, 18, 16],
+      // Broad fills reach the outer lanes in the much wider ten-lane bank.
+      [-9.4, 3.4, -5.0, NEON.aqua, 22, 22],
+      [9.4, 3.4, -5.0, NEON.neonPink, 22, 22],
       [0, 2.7, PIN_DECK_END + 1.2, NEON.warmWhite, 18, 13],
       [0, 3.0, PIN_DECK_END - 1.8, NEON.violet, 12, 14],
       [1.6, 1.35, 4.6, NEON.electricBlue, 2.4, 6],
@@ -448,8 +503,6 @@ export class Alley {
     laneSlab: BoxGeometry,
     gutterGeometry: CylinderGeometry,
     lanePlane: PlaneGeometry,
-    pinGeometry: BufferGeometry,
-    pinMaterial: MeshStandardMaterial,
   ): void {
     const lane = new Mesh(laneSlab, slabMaterial);
     lane.position.set(centre, -0.075, PIN_DECK_END / 2);
@@ -565,25 +618,62 @@ export class Alley {
       -(HEADPIN_DISTANCE + PIN_DECK_DEPTH / 2 - 0.1),
     );
 
-    // Pin spots: a faint ring under each standing pin, like deck markings.
-    const spotMaterial = glow(0x3e6c94, 0.7);
-    const spotGeometry = new CircleGeometry(0.055, 18);
-    this.geometries.push(spotGeometry);
+    // Pin spots and dressing pins are instanced after every lane is built.
     for (const spot of PIN_SPOTS) {
-      const marker = new Mesh(spotGeometry, spotMaterial);
-      marker.position.set(centre + spot.x, 0.009, spot.z);
-      marker.rotation.x = -Math.PI / 2;
-      this.group.add(marker);
-    }
-
-    // Dressing pins on the four practice lanes. The centre rack is live.
-    if (laneIndex !== 2) {
-      for (const spot of PIN_SPOTS) {
-        const pin = new Mesh(pinGeometry, pinMaterial);
-        pin.position.set(centre + spot.x, 0, spot.z);
-        this.group.add(pin);
+      this.pinSpotPositions.push({
+        x: centre + spot.x,
+        y: 0.009,
+        z: spot.z,
+      });
+      if (laneIndex !== LIVE_LANE_INDEX) {
+        this.dressingPinPositions.push({
+          x: centre + spot.x,
+          y: 0,
+          z: spot.z,
+        });
       }
     }
+  }
+
+  /** One draw call for every deck marker and one for all dressing pins. */
+  private buildPinDressing(
+    pinGeometry: BufferGeometry,
+    pinMaterial: MeshStandardMaterial,
+  ): void {
+    const spotGeometry = new CircleGeometry(0.055, 18);
+    const spotMaterial = glow(0x3e6c94, 0.7);
+    this.geometries.push(spotGeometry);
+    const spots = new InstancedMesh(
+      spotGeometry,
+      spotMaterial,
+      this.pinSpotPositions.length,
+    );
+    spots.name = "pin-spots";
+    const matrix = new Matrix4();
+    const spotRotation = new Matrix4().makeRotationX(-Math.PI / 2);
+    for (let index = 0; index < this.pinSpotPositions.length; index++) {
+      const position = this.pinSpotPositions[index]!;
+      matrix
+        .makeTranslation(position.x, position.y, position.z)
+        .multiply(spotRotation);
+      spots.setMatrixAt(index, matrix);
+    }
+    spots.instanceMatrix.needsUpdate = true;
+    this.group.add(spots);
+
+    const pins = new InstancedMesh(
+      pinGeometry,
+      pinMaterial,
+      this.dressingPinPositions.length,
+    );
+    pins.name = "dressing-pins";
+    for (let index = 0; index < this.dressingPinPositions.length; index++) {
+      const position = this.dressingPinPositions[index]!;
+      matrix.makeTranslation(position.x, position.y, position.z);
+      pins.setMatrixAt(index, matrix);
+    }
+    pins.instanceMatrix.needsUpdate = true;
+    this.group.add(pins);
   }
 
   // ------------------------------------------------------------------
@@ -644,7 +734,7 @@ export class Alley {
         maskZ,
       );
 
-      // Lane number in the masking panel. Lane 3 is the live centre lane.
+      // Lane number in the masking panel. Lane 5 (index 4) is the live lane.
       const number = index + 1;
       const sign = makeSignTexture(String(number), {
         color: `#${accent.toString(16).padStart(6, "0")}`,
@@ -808,65 +898,156 @@ export class Alley {
       HALL_MID_Z,
     );
 
-    const beam = metal(0x0d1220, 0.55);
+    const beamPositions: [number, number, number][] = [];
     for (let z = HALL_FRONT_Z - 2; z > HALL_BACK_Z; z -= 4.0) {
-      box(this.group, WALL_X * 2, 0.16, 0.12, beam, 0, CEILING_Y - 0.12, z);
+      beamPositions.push([0, CEILING_Y - 0.12, z]);
     }
+    this.addInstances(
+      "ceiling-beams",
+      new BoxGeometry(WALL_X * 2, 0.16, 0.12),
+      metal(0x0d1220, 0.55),
+      beamPositions,
+    );
 
-    // Hanging fixtures over the lanes, with glowing diffusers.
-    const housing = metal(0x111827, 0.45);
+    // Hanging fixtures over every lane, with glowing diffusers. Warm tubes sit
+    // over the pin decks; cooler tubes light the rest of the run.
+    const housingPositions: [number, number, number][] = [];
+    const warmPositions: [number, number, number][] = [];
+    const coolPositions: [number, number, number][] = [];
     for (const centre of LANE_CENTRES) {
       for (const z of [-1.6, -7.4, -13.2, PIN_DECK_END + 2.4]) {
-        box(this.group, 0.78, 0.09, 0.34, housing, centre, CEILING_Y - 0.42, z);
-        box(
-          this.group,
-          0.68,
-          0.025,
-          0.26,
-          glow(Math.abs(z - PIN_DECK_END) < 3 ? NEON.warmWhite : 0xd9e6ff, 0.92),
-          centre,
-          CEILING_Y - 0.47,
-          z,
-        );
+        housingPositions.push([centre, CEILING_Y - 0.42, z]);
+        const target =
+          Math.abs(z - PIN_DECK_END) < 3 ? warmPositions : coolPositions;
+        target.push([centre, CEILING_Y - 0.47, z]);
       }
     }
+    this.addInstances(
+      "ceiling-housings",
+      new BoxGeometry(0.78, 0.09, 0.34),
+      metal(0x111827, 0.45),
+      housingPositions,
+    );
+    this.addInstances(
+      "ceiling-warm-tubes",
+      new BoxGeometry(0.68, 0.025, 0.26),
+      glow(NEON.warmWhite, 0.92),
+      warmPositions,
+    );
+    this.addInstances(
+      "ceiling-cool-tubes",
+      new BoxGeometry(0.68, 0.025, 0.26),
+      glow(0xd9e6ff, 0.92),
+      coolPositions,
+    );
   }
 
-  private buildBallReturn(): void {
-    const x = LANE_PITCH / 2;
-    const rail = metal(0x111a29, 0.28);
-    const chrome = metal(0x6e829e, 0.18);
-    const accent = glow(NEON.aqua);
+  /**
+   * One double-sided return between each pair of lanes. The whole bank is
+   * instanced: five bases, ten trays and hoods, twenty balls. A player on
+   * either lane draws from the tray on their side.
+   */
+  private buildBallReturns(): void {
     const z = 2.3;
+    const railOffset = 0.37;
+    const basePositions: [number, number, number][] = [];
+    const trayPositions: [number, number, number][] = [];
+    const accentPositions: [number, number, number][] = [];
+    const dividerPositions: [number, number, number][] = [];
+    const dividerGlowPositions: [number, number, number][] = [];
+    const hoodPositions: [number, number, number][] = [];
+    const hoodGlowPositions: [number, number, number][] = [];
+    const mouthPositions: [number, number, number][] = [];
+    const ballPositions: [number, number, number][] = [];
 
-    box(this.group, 0.34, 0.28, 1.5, rail, x, 0.2, z);
-    box(this.group, 0.6, 0.08, 1.62, chrome, x, 0.55, z);
-    box(this.group, 0.64, 0.035, 1.6, accent, x, 0.49, z);
-    box(this.group, 0.07, 0.1, 1.62, chrome, x - 0.25, 0.64, z);
-    box(this.group, 0.07, 0.1, 1.62, chrome, x + 0.25, 0.64, z);
-
-    // The return hood at the far end, where the ball comes back from the pit.
-    box(this.group, 0.58, 0.45, 0.6, metal(0x0d1420, 0.35), x, 0.86, z + 1.05);
-    box(this.group, 0.5, 0.035, 0.5, glow(NEON.neonPink), x, 0.8, z + 1.06);
-    box(this.group, 0.28, 0.18, 0.04, glow(NEON.warmWhite), x, 0.9, z + 1.34);
-
-    const ballColours = [NEON.electricBlue, NEON.neonPink, NEON.laserYellow, NEON.violet];
-    const sphere = new SphereGeometry(0.109, 24, 16);
-    this.geometries.push(sphere);
-    for (let index = 0; index < 3; index++) {
-      const material = new MeshStandardMaterial({
-        color: ballColours[index]!,
-        roughness: 0.22,
-        metalness: 0.35,
-      });
-      const ball = new Mesh(sphere, material);
-      ball.position.set(x - 0.08 + index * 0.08, 0.72, z + 0.42 - index * 0.42);
-      this.group.add(ball);
+    for (const centre of BALL_RETURN_CENTRES) {
+      basePositions.push([centre, 0.2, z]);
+      dividerPositions.push([centre, 0.5, z]);
+      dividerGlowPositions.push([centre, 0.67, z]);
+      for (const side of [-1, 1] as const) {
+        const railX = centre + side * railOffset;
+        trayPositions.push([railX, 0.55, z]);
+        accentPositions.push([railX, 0.49, z]);
+        hoodPositions.push([railX, 0.86, z + 1.05]);
+        hoodGlowPositions.push([railX, 0.8, z + 1.06]);
+        mouthPositions.push([railX, 0.9, z + 1.34]);
+        for (let index = 0; index < 2; index++) {
+          ballPositions.push([railX, 0.7, z + 0.45 - index * 0.55]);
+        }
+      }
     }
 
-    // Small scoring console between the return and the lane.
-    box(this.group, 0.45, 0.55, 0.5, metal(0x111827, 0.5), x + 0.55, 0.28, z + 0.2);
-    box(this.group, 0.36, 0.02, 0.38, glow(NEON.electricBlue, 0.85), x + 0.55, 0.56, z + 0.2);
+    this.addInstances(
+      "ball-return-bases",
+      new BoxGeometry(1.16, 0.28, 1.5),
+      metal(0x111a29, 0.28),
+      basePositions,
+    );
+    this.addInstances(
+      "ball-return-trays",
+      new BoxGeometry(0.42, 0.08, 1.62),
+      metal(0x6e829e, 0.18),
+      trayPositions,
+    );
+    this.addInstances(
+      "ball-return-accents",
+      new BoxGeometry(0.44, 0.035, 1.6),
+      glow(NEON.aqua),
+      accentPositions,
+    );
+    this.addInstances(
+      "ball-return-dividers",
+      new BoxGeometry(0.12, 0.3, 1.55),
+      metal(0x0b1220, 0.4),
+      dividerPositions,
+    );
+    this.addInstances(
+      "ball-return-divider-glow",
+      new BoxGeometry(0.05, 0.03, 1.5),
+      glow(NEON.neonPink),
+      dividerGlowPositions,
+    );
+    this.addInstances(
+      "ball-return-hoods",
+      new BoxGeometry(0.48, 0.45, 0.6),
+      metal(0x0d1420, 0.35),
+      hoodPositions,
+    );
+    this.addInstances(
+      "ball-return-hood-glow",
+      new BoxGeometry(0.4, 0.035, 0.5),
+      glow(NEON.neonPink),
+      hoodGlowPositions,
+    );
+    this.addInstances(
+      "ball-return-mouths",
+      new BoxGeometry(0.28, 0.18, 0.04),
+      glow(NEON.warmWhite),
+      mouthPositions,
+    );
+
+    const balls = this.addInstances(
+      "ball-return-balls",
+      new SphereGeometry(0.109, 24, 16),
+      new MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.22,
+        metalness: 0.35,
+      }),
+      ballPositions,
+    );
+    const palette = [
+      NEON.electricBlue,
+      NEON.neonPink,
+      NEON.laserYellow,
+      NEON.violet,
+    ] as const;
+    for (let index = 0; index < ballPositions.length; index++) {
+      balls.setColorAt(index, new Color(palette[index % palette.length]!));
+    }
+    if (balls.instanceColor !== null) {
+      balls.instanceColor.needsUpdate = true;
+    }
   }
 
   private buildBackFeature(): void {

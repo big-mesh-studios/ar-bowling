@@ -79,8 +79,13 @@ export const GUTTER_OUTER_X = LANE_HALF_WIDTH + GUTTER_WIDTH;
 export const SHUFFLE_LIMIT = LANE_HALF_WIDTH - BALL_RADIUS - 0.02;
 export const AIM_LIMIT = (15 * Math.PI) / 180; // ±15°
 
-/** Visual pitch between neighbouring lanes: two gutters plus a divider gap. */
-export const LANE_PITCH = LANE_WIDTH + GUTTER_WIDTH * 2 + 0.44;
+/**
+ * Visual pitch between neighbouring lanes: two gutters, a clear walkway, then
+ * the next lane. The walkway is deliberately wider than a real centre-to-centre
+ * pitch so neighbouring bowlers do not feel crowded.
+ */
+export const LANE_GAP = 1.3;
+export const LANE_PITCH = LANE_WIDTH + GUTTER_WIDTH * 2 + LANE_GAP;
 
 // Bumper rails.
 const BUMPER_HEIGHT = 0.085;
