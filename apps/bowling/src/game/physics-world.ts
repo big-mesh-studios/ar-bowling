@@ -42,6 +42,13 @@ export const BALL_START_Y = BALL_RADIUS;
 export const MIN_THROW_SPEED = 4.5; // m/s
 export const MAX_THROW_SPEED = 8.5;
 
+// Ball damping while it is in play, and a much stronger value once it drops
+// into the pit so it stops instead of creeping around and holding the roll
+// open until the timeout.
+export const BALL_LINEAR_DAMPING = 0.03;
+export const BALL_ANGULAR_DAMPING = 0.08;
+const BALL_PIT_DAMPING = 4;
+
 export const LANE_HALF_WIDTH = LANE_WIDTH / 2;
 export const GUTTER_OUTER_X = LANE_HALF_WIDTH + GUTTER_WIDTH;
 export const SHUFFLE_LIMIT = LANE_HALF_WIDTH - BALL_RADIUS - 0.02;
@@ -61,6 +68,19 @@ const STANDING_TILT_RAD = 0.24; // ~14°
 const STANDING_DISPLACEMENT = 0.14; // meters from original spot
 const FALLEN_OFF_PIN_DECK = 0.3;
 
+// Pin damping. Real pins rock on a small base, so light damping leaves them
+// visibly wobbling for seconds after a light contact. Angular damping is the
+// important one: it bleeds off the rocking that otherwise keeps pins awake.
+export const PIN_LINEAR_DAMPING = 0.25;
+export const PIN_ANGULAR_DAMPING = 2.0;
+
+// The convex hull's flat base is a poor contact surface in Rapier (contact
+// points hop around its rim and feed energy back into the body). A short
+// cuboid at the base gives the pin a stable footprint; the hull is lifted to
+// sit on top of it. The visual mesh is unaffected.
+const PIN_BASE_HEIGHT = 0.012;
+const PIN_BASE_HALF_WIDTH = 0.032;
+
 // Settle detection.
 const SETTLE_SPEED = 0.09;
 const SETTLE_ANGULAR = 0.12;
@@ -73,7 +93,7 @@ export interface PinState {
   readonly pinNumber: number;
   readonly origin: { readonly x: number; readonly z: number };
   readonly body: RAPIER.RigidBody;
-  readonly collider: RAPIER.Collider;
+  readonly colliders: readonly RAPIER.Collider[];
   readonly renderIndex: number;
   enabled: boolean;
 }
@@ -187,6 +207,7 @@ export class BowlingPhysics {
 
   private rollActive = false;
   private rollStartedAt = 0;
+  private ballPitDamped = false;
   private standingBeforeCount = PIN_SPOTS.length;
   private stillFor = 0;
   private accumulator = 0;
@@ -226,11 +247,7 @@ export class BowlingPhysics {
     for (const side of [-1, 1] as const) {
       this.world.createCollider(
         RAPIER.ColliderDesc.cuboid(0.02, 0.09, length / 2)
-          .setTranslation(
-            side * (totalHalfWidth + 0.02),
-            0.07,
-            lengthCentre,
-          )
+          .setTranslation(side * (totalHalfWidth + 0.02), 0.07, lengthCentre)
           .setFriction(0.4)
           .setRestitution(0.12),
         ground,
@@ -263,7 +280,11 @@ export class BowlingPhysics {
     const pitEnd = PIN_DECK_END - BACK_WALL_MARGIN;
     const pitCentreZ = (pitStart + pitEnd) / 2;
     this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(totalHalfWidth, 0.05, Math.abs(pitEnd - pitStart) / 2)
+      RAPIER.ColliderDesc.cuboid(
+        totalHalfWidth,
+        0.05,
+        Math.abs(pitEnd - pitStart) / 2,
+      )
         .setTranslation(0, -PIT_DEPTH - 0.05, pitCentreZ)
         .setFriction(0.5)
         .setRestitution(0.02),
@@ -303,8 +324,10 @@ export class BowlingPhysics {
         BUMPER_LENGTH / 2,
       )
         .setTranslation(-BUMPER_X, BUMPER_HEIGHT / 2, bumperCentreZ)
-        .setFriction(0.3)
-        .setRestitution(0.55)
+        .setFriction(0.02)
+        .setRestitution(0.9)
+        .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+        .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Max)
         .setEnabled(false)
         .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
       ground,
@@ -316,8 +339,10 @@ export class BowlingPhysics {
         BUMPER_LENGTH / 2,
       )
         .setTranslation(BUMPER_X, BUMPER_HEIGHT / 2, bumperCentreZ)
-        .setFriction(0.3)
-        .setRestitution(0.55)
+        .setFriction(0.02)
+        .setRestitution(0.9)
+        .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min)
+        .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Max)
         .setEnabled(false)
         .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
       ground,
@@ -342,8 +367,8 @@ export class BowlingPhysics {
         RAPIER.RigidBodyDesc.dynamic()
           .setTranslation(spot.x, 0, spot.z)
           .setCanSleep(true)
-          .setLinearDamping(0.12)
-          .setAngularDamping(0.7)
+          .setLinearDamping(PIN_LINEAR_DAMPING)
+          .setAngularDamping(PIN_ANGULAR_DAMPING)
           .setAdditionalMassProperties(
             pinMass,
             { x: 0, y: pinComHeight, z: 0 },
@@ -359,19 +384,34 @@ export class BowlingPhysics {
       const hull = RAPIER.ColliderDesc.convexHull(hullPoints);
       const desc = hull ?? RAPIER.ColliderDesc.cylinder(PIN_HEIGHT / 2, 0.045);
       desc
+        .setTranslation(0, PIN_BASE_HEIGHT, 0)
         .setFriction(0.42)
         .setRestitution(0.14)
         // Mass + COM + inertia are supplied on the rigid body; the shape
         // itself contributes no extra mass.
         .setDensity(0)
         .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
-      const collider = this.world.createCollider(desc, body);
-      this.pinHandles.add(collider.handle);
+      const hullCollider = this.world.createCollider(desc, body);
+      const baseCollider = this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(
+          PIN_BASE_HALF_WIDTH,
+          PIN_BASE_HEIGHT / 2,
+          PIN_BASE_HALF_WIDTH,
+        )
+          .setTranslation(0, PIN_BASE_HEIGHT / 2, 0)
+          .setFriction(0.42)
+          .setRestitution(0.14)
+          .setDensity(0)
+          .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+        body,
+      );
+      const colliders = [hullCollider, baseCollider] as const;
+      for (const collider of colliders) this.pinHandles.add(collider.handle);
       return {
         pinNumber: spot.pinNumber,
         origin: { x: spot.x, z: spot.z },
         body,
-        collider,
+        colliders,
         renderIndex,
         enabled: true,
       };
@@ -382,8 +422,8 @@ export class BowlingPhysics {
       RAPIER.RigidBodyDesc.dynamic()
         .setTranslation(0, BALL_START_Y, ADDRESS_Z)
         .setCcdEnabled(true)
-        .setLinearDamping(0.03)
-        .setAngularDamping(0.08)
+        .setLinearDamping(BALL_LINEAR_DAMPING)
+        .setAngularDamping(BALL_ANGULAR_DAMPING)
         .setAdditionalMass(5.0),
     );
     this.ballCollider = this.world.createCollider(
@@ -431,6 +471,9 @@ export class BowlingPhysics {
     );
     this.ballBody.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.ballBody.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    this.ballPitDamped = false;
+    this.ballBody.setLinearDamping(BALL_LINEAR_DAMPING);
+    this.ballBody.setAngularDamping(BALL_ANGULAR_DAMPING);
     this.ballBody.wakeUp();
   }
 
@@ -539,7 +582,7 @@ export class BowlingPhysics {
         pin.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
       } else {
         pin.enabled = false;
-        pin.collider.setEnabled(false);
+        for (const collider of pin.colliders) collider.setEnabled(false);
         pin.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
         pin.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
         pin.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
@@ -559,7 +602,7 @@ export class BowlingPhysics {
       const pin = sorted[index]!;
       const spot = spots[index]!;
       pin.enabled = true;
-      pin.collider.setEnabled(true);
+      for (const collider of pin.colliders) collider.setEnabled(true);
       pin.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
       pin.body.setTranslation({ x: spot.x, y: 0, z: spot.z }, true);
       pin.body.setRotation({ x: 0, y: 0, z: 0, w: 1 }, true);
@@ -640,11 +683,20 @@ export class BowlingPhysics {
     }
     if (steps >= 24) this.accumulator = 0;
 
+    if (!this.ballPitDamped && this.ballInPit()) {
+      this.ballPitDamped = true;
+      this.ballBody.setLinearDamping(BALL_PIT_DAMPING);
+      this.ballBody.setAngularDamping(BALL_PIT_DAMPING);
+    }
+
     if (!this.rollActive) return false;
 
     const ballStill = this.ballSpeed() < SETTLE_SPEED;
     const pinsStill = this.pins.every((pin) => {
-      if (!pin.enabled) return true;
+      // Knocked-over pins only add motion to the pit. Waiting for every
+      // tumbling pin to stop made rolls sit at the timeout instead of
+      // finishing once the standing rack and ball were quiet.
+      if (!pin.enabled || !this.isPinStanding(pin)) return true;
       const v = pin.body.linvel();
       const w = pin.body.angvel();
       return (
@@ -698,7 +750,10 @@ export class BowlingPhysics {
     const hook = this.lastHook;
     if (Math.abs(hook) < 0.01) return;
     const force = hook * 5.5 * clamp(speed / MAX_THROW_SPEED, 0.2, 1);
-    this.ballBody.addForce({ x: force, y: 0, z: 0 }, true);
+    // Rapier's addForce persists until resetForces, so applying it every
+    // substep would accumulate a runaway side force. An impulse for this step
+    // gives the same effect without the buildup.
+    this.ballBody.applyImpulse({ x: force * FIXED_DT, y: 0, z: 0 }, true);
   }
 
   private lastHook = 0;
