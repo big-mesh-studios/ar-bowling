@@ -77,7 +77,7 @@ const BALL_PIT_DAMPING = 4;
 export const LANE_HALF_WIDTH = LANE_WIDTH / 2;
 export const GUTTER_OUTER_X = LANE_HALF_WIDTH + GUTTER_WIDTH;
 export const SHUFFLE_LIMIT = LANE_HALF_WIDTH - BALL_RADIUS - 0.02;
-export const AIM_LIMIT = (15 * Math.PI) / 180; // ±15°
+export const AIM_LIMIT = (85 * Math.PI) / 180; // ±85° (wide for bumper fun)
 
 /**
  * Visual pitch between neighbouring lanes: two gutters, a clear walkway, then

@@ -30,11 +30,18 @@ import {
 } from "./ui/console-commands";
 import { fullscreen } from "./ui/fullscreen";
 import { showToast, updateHud } from "./ui/state";
+import type { ThrowStep } from "./ui/state";
 
 let charging = false;
 let chargeStartedAt = 0;
 let chargeFrame = 0;
 let worldRef: BowlingWorld | undefined;
+let throwStep: ThrowStep = "position";
+
+const setThrowStep = (step: ThrowStep): void => {
+  throwStep = step;
+  updateHud({ throwStep: step });
+};
 
 function cancelCharge(): void {
   if (!charging) return;
@@ -49,6 +56,7 @@ function cancelCharge(): void {
 
 function startCharge(): void {
   if (charging || worldRef === undefined || !worldRef.canThrow) return;
+  if (throwStep !== "power") return;
   charging = true;
   chargeStartedAt = performance.now();
   updateHud({ charging: true, power: manualPowerFor(0), overcharge: 0 });
@@ -93,17 +101,16 @@ function releaseCharge(
   if (overrides.aim !== undefined) worldRef.setAim(overrides.aim);
 
   // ar-golf overcharge: holding past full power adds small directional error.
-  if (
-    overrides.power === undefined &&
-    overcharge > 0.02 &&
-    worldRef !== undefined
-  ) {
+  if (overrides.power === undefined && overcharge > 0.02) {
     worldRef.setAim(worldRef.aim + manualAimErrorFor(held));
   }
 
   const thrown = worldRef.throwBall(power, overrides.hook);
-  if (thrown && overcharge > 0.02 && overrides.power === undefined) {
-    showToast("Overcharged — small aim error!", "warn");
+  if (thrown) {
+    setThrowStep("position");
+    if (overcharge > 0.02 && overrides.power === undefined) {
+      showToast("Overcharged — small aim error!", "warn");
+    }
   }
 }
 
@@ -152,6 +159,8 @@ export default function App() {
     switch (event.type) {
       case "chargeStart":
         if (event.aim !== undefined) world.setAim(event.aim);
+        // Pose bypasses manual staging.
+        setThrowStep("power");
         startCharge();
         break;
       case "aim":
@@ -160,6 +169,7 @@ export default function App() {
       case "release": {
         // `releaseCharge` reads `world.aim`; set from pose first.
         world.setAim(event.aim);
+        setThrowStep("power");
         // We bypass manual power timing; the pose detector measured it.
         // Reuse releaseCharge with explicit power + hook.
         // We must mark charging first if the pose gesture itself started it.
@@ -176,22 +186,54 @@ export default function App() {
     }
   };
 
+  const canInteract = (): boolean =>
+    world?.canThrow === true && !charging && world.currentMode === "address";
+
+  const confirmStep = (): void => {
+    if (!canInteract()) return;
+    if (throwStep === "position") setThrowStep("aim");
+    else if (throwStep === "aim") setThrowStep("power");
+  };
+
+  const backStep = (): void => {
+    if (charging) {
+      cancelCharge();
+      return;
+    }
+    if (world?.currentMode !== "address") return;
+    if (throwStep === "power") setThrowStep("aim");
+    else if (throwStep === "aim") setThrowStep("position");
+  };
+
+  const handleMove = (dx: number, _dy: number): void => {
+    if (world === undefined || world.currentMode !== "address" || charging) return;
+    if (throwStep === "position") {
+      // Drag right = move right. Scale px -> meters.
+      world.setLanePosition(world.laneX + dx * 0.0035);
+    } else if (throwStep === "aim") {
+      // Drag right = aim right.
+      world.setAim(world.aim + dx * 0.0022);
+    }
+    // power step: movement ignored (hold to charge)
+  };
+
   const installInput = (): void => {
     if (canvas === undefined || deleteInput !== undefined) return;
     deleteInput = createBowlingInput(canvas, {
+      canInteract,
+      getStep: () => throwStep,
+      onMove: handleMove,
+      onConfirmStep: confirmStep,
+      onBack: backStep,
       onChargeStart: () => startCharge(),
       onChargeRelease: () => releaseCharge(),
       onChargeCancel: () => cancelCharge(),
-      onAim: (direction) => world?.nudgeAim(direction),
-      onShuffle: (direction) => world?.nudgeLanePosition(direction),
-      onHook: (direction) => world?.nudgeHook(direction),
       onOrbit: (dx, dy) => world?.orbitCamera(dx, dy),
       onZoom: (delta) => world?.zoomCamera(delta),
       onCycleCamera: () => world?.cycleCamera(),
       onToggleAudio: () => {
         world?.toggleAudio();
       },
-      canCharge: () => world?.canThrow ?? false,
     });
   };
 
@@ -253,8 +295,9 @@ export default function App() {
       setSessionPlayers(players);
       setStarted(true);
       setLoading(false);
+      setThrowStep("position");
       updateHud({ loading: false, loadingProgress: 1, ready: false });
-      showToast("Raise your shot! Hold to charge, release to bowl.", "info");
+      showToast("Drag to position, click to confirm. Then aim, then hold to throw.", "info");
       installInput();
     } catch (error) {
       setLoading(false);
@@ -424,16 +467,8 @@ export default function App() {
 
       <Show when={started() && !loading()}>
         <Hud
-          onAim={(direction) => world?.nudgeAim(direction)}
-          onShuffle={(direction) => world?.nudgeLanePosition(direction)}
-          onShuffleSet={(amount) => {
-            if (world === undefined) return;
-            const current = world.laneX;
-            void current;
-            // Slider maps -1…1 onto shuffle range.
-            world.setLanePositionNormalized(amount);
-          }}
-          onHook={(direction) => world?.nudgeHook(direction)}
+          onConfirmStep={confirmStep}
+          onBackStep={backStep}
           onChargeStart={startCharge}
           onChargeRelease={() => releaseCharge()}
           onChargeCancel={cancelCharge}

@@ -1,4 +1,4 @@
-/** In-game overlay: top bar, scorecard, pin rack, controls, camera. */
+/** In-game overlay: top bar, scorecard, pin rack, step controls, camera. */
 
 import { createSignal, For, Show } from "solid-js";
 import { hud } from "./state";
@@ -12,10 +12,8 @@ import { Toast } from "./Toast";
 import type { PhoneTransport } from "../camera/phone-camera";
 
 export interface HudProps {
-  readonly onAim: (direction: number) => void;
-  readonly onShuffle: (direction: number) => void;
-  readonly onShuffleSet: (amount: number) => void;
-  readonly onHook: (direction: number) => void;
+  readonly onConfirmStep: () => void;
+  readonly onBackStep: () => void;
   readonly onChargeStart: () => void;
   readonly onChargeRelease: () => void;
   readonly onChargeCancel: () => void;
@@ -93,34 +91,103 @@ function PowerGauge() {
   );
 }
 
-function HoldButton(props: {
-  readonly onChargeStart: () => void;
-  readonly onChargeRelease: () => void;
-  readonly onChargeCancel: () => void;
+function ThrowStepPanel(props: {
+  onConfirm: () => void;
+  onBack: () => void;
+  onChargeStart: () => void;
+  onChargeRelease: () => void;
+  onChargeCancel: () => void;
 }) {
+  const stepLabel = () => {
+    const step = hud().throwStep;
+    if (step === "position") return "Position";
+    if (step === "aim") return "Aim";
+    return "Power";
+  };
+  const stepHint = () => {
+    const step = hud().throwStep;
+    if (step === "position") return "Drag left/right to line up. Click to confirm.";
+    if (step === "aim") return "Drag left/right to aim. Click to confirm.";
+    return "Hold to charge, release to bowl.";
+  };
+
   return (
-    <button
-      class={["action", "throw-button", { charging: hud().charging }]}
-      disabled={hud().final || hud().mode !== "address"}
-      onPointerDown={(event) => {
-        if (event.button !== 0 && event.pointerType === "mouse") return;
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        props.onChargeStart();
-      }}
-      onPointerUp={(event) => {
-        props.onChargeRelease();
-        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-          event.currentTarget.releasePointerCapture(event.pointerId);
-        }
-      }}
-      onPointerCancel={() => props.onChargeCancel()}
-      onLostPointerCapture={() => props.onChargeCancel()}
-      onContextMenu={(event) => event.preventDefault()}
-    >
-      {hud().charging ? "Release!" : "Throw"}
-      <span class="key">{hud().charging ? "Power" : "Space"}</span>
-    </button>
+    <div class="aim-panel">
+      <div class="kicker">Your shot</div>
+      <div class="aim-row" style={{ "margin-bottom": "0.35rem" }}>
+        <span class="status-chip mode-address">{stepLabel()}</span>
+        <span class="kicker" style={{ opacity: "0.8" }}>
+          step {hud().throwStep === "position" ? "1" : hud().throwStep === "aim" ? "2" : "3"}/3
+        </span>
+      </div>
+      <div class="kicker" style={{ "margin-bottom": "0.5rem", "line-height": "1.3" }}>
+        {stepHint()}
+      </div>
+
+      <Show when={hud().throwStep !== "power"}>
+        <div class="aim-row">
+          <span class="kicker">Pos</span>
+          <span class="aim-value">
+            {((hud().lanePosition / Math.max(hud().shuffleLimit, 0.001)) * 100).toFixed(0)}%
+          </span>
+          <span class="kicker" style={{ "margin-left": "auto" }}>Aim</span>
+          <span class="aim-value">
+            {hud().aimDegrees > 0 ? "+" : ""}{hud().aimDegrees}°
+          </span>
+        </div>
+      </Show>
+
+      <div class="camera-modes" style={{ "margin-top": "0.45rem" }}>
+        <button
+          type="button"
+          class="chip-button"
+          onClick={props.onBack}
+          disabled={hud().throwStep === "position" && !hud().charging}
+          title="Back (Esc / Right click)"
+        >
+          ← Back
+        </button>
+        <Show
+          when={hud().throwStep !== "power"}
+          fallback={
+            <button
+              type="button"
+              class={["chip-button", "active", { charging: hud().charging }]}
+              onPointerDown={(event) => {
+                if (event.button !== 0 && event.pointerType === "mouse") return;
+                event.preventDefault();
+                event.currentTarget.setPointerCapture(event.pointerId);
+                props.onChargeStart();
+              }}
+              onPointerUp={(event) => {
+                props.onChargeRelease();
+                if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                  event.currentTarget.releasePointerCapture(event.pointerId);
+                }
+              }}
+              onPointerCancel={() => props.onChargeCancel()}
+              onLostPointerCapture={() => props.onChargeCancel()}
+              onContextMenu={(event) => event.preventDefault()}
+              title="Hold to charge, release to throw"
+            >
+              {hud().charging ? "Release!" : "Hold to throw"}
+            </button>
+          }
+        >
+          <button
+            type="button"
+            class="chip-button active"
+            onClick={props.onConfirm}
+            title="Confirm step (Click / Space)"
+          >
+            Confirm →
+          </button>
+        </Show>
+      </div>
+      <div class="kicker" style={{ "margin-top": "0.45rem", opacity: "0.65", "line-height": "1.3" }}>
+        Mouse: drag to adjust, click to confirm. Right-click/Backspace back (Esc exits pointer lock).
+      </div>
+    </div>
   );
 }
 
@@ -167,7 +234,7 @@ export function Hud(props: HudProps) {
           </span>
           <span class="kicker">
             {hud().mode === "address"
-              ? "Your shot"
+              ? `Step: ${hud().throwStep}`
               : hud().final
                 ? "Game over"
                 : "Watch the pins"}
@@ -213,93 +280,15 @@ export function Hud(props: HudProps) {
 
       <aside class="side-panel">
         <PinRack />
-
-        <div class="aim-panel">
-          <div class="aim-row">
-            <span class="kicker">Shuffle</span>
-            <button
-              type="button"
-              class="icon-button"
-              onClick={() => props.onShuffle(-1)}
-              title="Shuffle left (A)"
-            >
-              ◀
-            </button>
-            <span class="aim-value">
-              {(
-                (hud().lanePosition / Math.max(hud().shuffleLimit, 0.001)) *
-                100
-              ).toFixed(0)}
-              %
-            </span>
-            <button
-              type="button"
-              class="icon-button"
-              onClick={() => props.onShuffle(1)}
-              title="Shuffle right (D)"
-            >
-              ▶
-            </button>
-          </div>
-          <input
-            class="shuffle-slider"
-            type="range"
-            min="-1"
-            max="1"
-            step="0.01"
-            value={
-              hud().shuffleLimit > 0
-                ? hud().lanePosition / hud().shuffleLimit
-                : 0
-            }
-            onInput={(event) =>
-              props.onShuffleSet(Number(event.currentTarget.value))
-            }
+        <Show when={hud().mode === "address" && !hud().final}>
+          <ThrowStepPanel
+            onConfirm={props.onConfirmStep}
+            onBack={props.onBackStep}
+            onChargeStart={props.onChargeStart}
+            onChargeRelease={props.onChargeRelease}
+            onChargeCancel={props.onChargeCancel}
           />
-          <div class="aim-row">
-            <span class="kicker">Aim</span>
-            <button
-              type="button"
-              class="icon-button"
-              onClick={() => props.onAim(-1)}
-              title="Aim left (←)"
-            >
-              ◀
-            </button>
-            <span class="aim-value">
-              {hud().aimDegrees > 0 ? "+" : ""}
-              {hud().aimDegrees}°
-            </span>
-            <button
-              type="button"
-              class="icon-button"
-              onClick={() => props.onAim(1)}
-              title="Aim right (→)"
-            >
-              ▶
-            </button>
-          </div>
-          <div class="aim-row">
-            <span class="kicker">Hook</span>
-            <button
-              type="button"
-              class="icon-button"
-              onClick={() => props.onHook(-1)}
-              title="Less hook (Q)"
-            >
-              ◀
-            </button>
-            <span class="aim-value">{hud().hook.toFixed(2)}</span>
-            <button
-              type="button"
-              class="icon-button"
-              onClick={() => props.onHook(1)}
-              title="More hook (E)"
-            >
-              ▶
-            </button>
-          </div>
-        </div>
+        </Show>
 
         <div class="camera-panel">
           <div class="kicker">Camera</div>
@@ -320,70 +309,6 @@ export function Hud(props: HudProps) {
       </aside>
 
       <PowerGauge />
-
-      <footer class="controls">
-        <div class="hint-row">
-          <span>
-            <strong>A/D</strong> shuffle
-          </span>
-          <span>
-            <strong>← →</strong> aim
-          </span>
-          <span>
-            <strong>Q/E</strong> hook
-          </span>
-          <span>
-            <strong>Space</strong> hold → release
-          </span>
-          <span>
-            <strong>C</strong> camera
-          </span>
-          <span>
-            <strong>M</strong> sound
-          </span>
-        </div>
-        <div class="action-row">
-          <button
-            type="button"
-            class="action"
-            onClick={() => props.onShuffle(-1)}
-          >
-            ◀ Shuffle
-          </button>
-          <button type="button" class="action" onClick={() => props.onAim(-1)}>
-            ◀ Aim
-          </button>
-          <HoldButton
-            onChargeStart={props.onChargeStart}
-            onChargeRelease={props.onChargeRelease}
-            onChargeCancel={props.onChargeCancel}
-          />
-          <button type="button" class="action" onClick={() => props.onAim(1)}>
-            Aim ▶
-          </button>
-          <button
-            type="button"
-            class="action"
-            onClick={() => props.onShuffle(1)}
-          >
-            Shuffle ▶
-          </button>
-          <span class="divider" />
-          <button type="button" class="action" onClick={props.onCycleCamera}>
-            Camera
-          </button>
-          <button
-            type="button"
-            class="action"
-            onClick={() => setCameraOpen(true)}
-          >
-            Webcam
-          </button>
-          <button type="button" class="action" onClick={props.onToggleAudio}>
-            {hud().audioMuted ? "Sound off" : "Sound on"}
-          </button>
-        </div>
-      </footer>
 
       <Toast />
 

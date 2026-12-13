@@ -19,6 +19,7 @@ export interface ToastMessage {
 
 export type VisionStatus = "off" | "loading" | "ready" | "simulated" | "error";
 export type CameraSource = "none" | "local" | "phone" | "simulated";
+export type ThrowStep = "position" | "aim" | "power";
 
 export interface HudState {
   readonly playerName: string;
@@ -31,6 +32,7 @@ export interface HudState {
   readonly pinsStanding: number;
   readonly pinRack: readonly boolean[];
   readonly mode: "address" | "rolling" | "settle" | "finished";
+  readonly throwStep: ThrowStep;
   readonly message: string;
 
   readonly scoreboard: readonly PlayerSnapshot[];
@@ -74,6 +76,7 @@ const initialHud = (): HudState => ({
   pinsStanding: 10,
   pinRack: Array.from({ length: 10 }, () => true),
   mode: "address",
+  throwStep: "position",
   message: "",
   scoreboard: [],
   score: 0,
