@@ -30,6 +30,7 @@ import {
 import { texture, uv } from "@random-mesh/rmsl";
 import { PIN_HEIGHT, PIN_SPOTS } from "@ar-bowling/engine";
 import { createPinGeometry, createPinMaterial } from "./pin-render";
+import { createGutterGeometry } from "./gutter-geometry";
 import { makeSignTexture, makeWoodTexture } from "./alley-textures";
 import {
   ADDRESS_Z,
@@ -323,16 +324,7 @@ export class Alley {
 
     const laneLength = Math.abs(PIN_DECK_END);
     const laneSlab = new BoxGeometry(LANE_WIDTH + 0.05, 0.14, laneLength);
-    const gutterGeometry = new CylinderGeometry(
-      GUTTER_WIDTH / 2,
-      GUTTER_WIDTH / 2,
-      laneLength,
-      24,
-      1,
-      true,
-      0,
-      Math.PI,
-    );
+    const gutterGeometry = createGutterGeometry(laneLength);
     const lanePlane = makePlaneGeometry(LANE_WIDTH, laneLength);
     const approachPlane = makePlaneGeometry(
       BANK_EDGE * 2 + 0.6,

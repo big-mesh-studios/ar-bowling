@@ -17,12 +17,17 @@ const wasmBytes = readFileSync(
 );
 
 import {
+  BALL_MASS,
+  BALL_RESTITUTION,
   BALL_START_Y,
   BowlingPhysics,
   FIXED_DT,
   LANE_HALF_WIDTH,
   PIN_ANGULAR_DAMPING,
+  PIN_COM_HEIGHT,
   PIN_LINEAR_DAMPING,
+  PIN_MASS,
+  PIN_RESTITUTION,
 } from "./physics-world";
 
 function tiltDegrees(q: {
@@ -46,6 +51,65 @@ beforeAll(async () => {
   (
     bg as unknown as { __wbg_set_wasm: (w: WebAssembly.Exports) => void }
   ).__wbg_set_wasm(instance.exports);
+});
+
+describe("regulation equipment", () => {
+  it("uses real pin and ball masses, centre of gravity and restitution", () => {
+    const physics = new BowlingPhysics();
+    // Rapier applies additional mass properties on the first step.
+    physics.world.step();
+
+    expect(physics.ballBody.mass()).toBeCloseTo(BALL_MASS, 3);
+    expect(physics.ballCollider.restitution()).toBeCloseTo(BALL_RESTITUTION, 5);
+
+    for (const pin of physics.pins) {
+      expect(pin.body.mass()).toBeCloseTo(PIN_MASS, 3);
+      expect(pin.body.localCom().y).toBeCloseTo(PIN_COM_HEIGHT, 4);
+      for (const collider of pin.colliders) {
+        expect(collider.restitution()).toBeCloseTo(PIN_RESTITUTION, 5);
+      }
+    }
+    physics.dispose();
+  });
+
+  it("carries through the rack so pins hit other pins", () => {
+    const physics = new BowlingPhysics();
+    physics.launch({ aim: 0, power: 1 });
+
+    let maxPinSpeed = 0;
+    let maxPinHeight = 0;
+    const fastPins = new Set<number>();
+    let maxDisplacementBeyondHead = 0;
+    let settled = false;
+    for (let step = 0; step < 600 && !settled; step++) {
+      settled = physics.update(1 / 60);
+      for (const pin of physics.pins) {
+        const p = pin.body.translation();
+        const v = pin.body.linvel();
+        const speed = Math.hypot(v.x, v.y, v.z);
+        maxPinSpeed = Math.max(maxPinSpeed, speed);
+        maxPinHeight = Math.max(maxPinHeight, p.y);
+        if (speed > 1) fastPins.add(pin.pinNumber);
+        if (pin.pinNumber !== 1) {
+          maxDisplacementBeyondHead = Math.max(
+            maxDisplacementBeyondHead,
+            Math.hypot(p.x - pin.origin.x, p.z - pin.origin.z),
+          );
+        }
+      }
+    }
+
+    expect(settled).toBe(true);
+    expect(physics.takeRollResult().pinfall).toBeGreaterThan(1);
+    // Generous bounds: the point is a pin-to-pin chain reaction, not one
+    // exact trajectory. Pins may briefly leave the deck, but must not launch
+    // unrealistically.
+    expect(fastPins.size).toBeGreaterThan(2);
+    expect(maxDisplacementBeyondHead).toBeGreaterThan(0.25);
+    expect(maxPinSpeed).toBeLessThan(15);
+    expect(maxPinHeight).toBeLessThan(1);
+    physics.dispose();
+  });
 });
 
 describe("pin damping", () => {

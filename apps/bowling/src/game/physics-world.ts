@@ -39,8 +39,33 @@ export const LANE_START = APPROACH_LENGTH; // near end (positive Z, behind bowle
 export const ADDRESS_Z = 0.35; // ball starts just behind the foul line
 export const BALL_START_Y = BALL_RADIUS;
 
+// Release speeds. The lane bleeds about 0.8 m/s before the pins, so 9.2 m/s
+// at release is roughly 19 mph at the head pin: a solid league shot. The low
+// end is a gentle recreational roll.
 export const MIN_THROW_SPEED = 4.5; // m/s
-export const MAX_THROW_SPEED = 8.5;
+export const MAX_THROW_SPEED = 9.2;
+
+// Regulation equipment, in metric.
+//
+// USBC tenpin target: 3 lb 8 oz (1.588 kg), centre of gravity 5.781 in
+// (0.14684 m) above the base, and radius of gyration squared 13.90 in²
+// (0.008967 m²) about a horizontal axis through the centre of gravity.
+export const PIN_MASS = 1.588; // kg
+export const PIN_COM_HEIGHT = 0.14684; // m
+const PIN_RG_SQUARED_HORIZONTAL = 0.008967; // m²
+// The vertical RG is not part of the USBC pin spec (it only measures the
+// horizontal axis); a 55 mm effective radius gives a plausible axial inertia.
+const PIN_AXIAL_RADIUS = 0.055; // m
+
+// USBC pin coefficient of restitution target is 0.670. Balls have historically
+// measured around 0.65–0.75, so match the pin. For a ball-pin or pin-pin
+// contact Rapier averages the two values, giving 0.67.
+export const PIN_RESTITUTION = 0.67;
+export const BALL_RESTITUTION = 0.67;
+
+// A 15 lb ball is the common adult/recreational weight; the legal maximum is
+// 16 lb (7.26 kg).
+export const BALL_MASS = 6.8; // kg
 
 // Ball damping while it is in play, and a much stronger value once it drops
 // into the pit so it stops instead of creeping around and holding the roll
@@ -79,7 +104,10 @@ export const PIN_ANGULAR_DAMPING = 2.0;
 // cuboid at the base gives the pin a stable footprint; the hull is lifted to
 // sit on top of it. The visual mesh is unaffected.
 const PIN_BASE_HEIGHT = 0.012;
-const PIN_BASE_HALF_WIDTH = 0.032;
+// The regulation flat base diameter is 2.031 in (51.6 mm), so half-width
+// 25.8 mm. With the real centre of gravity this gives a ~10° tipping angle,
+// matching how easily a real pin goes over.
+const PIN_BASE_HALF_WIDTH = 0.0258;
 
 // Settle detection.
 const SETTLE_SPEED = 0.09;
@@ -183,7 +211,8 @@ function addGutterColliders(
           w: Math.cos(angle / 2),
         })
         .setFriction(0.18)
-        .setRestitution(0.02),
+        .setRestitution(0.02)
+        .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
       body,
     );
     void collider;
@@ -235,7 +264,10 @@ export class BowlingPhysics {
       RAPIER.ColliderDesc.cuboid(LANE_HALF_WIDTH, 0.05, length / 2)
         .setTranslation(0, -0.05, lengthCentre)
         .setFriction(0.55)
-        .setRestitution(0.02),
+        .setRestitution(0.02)
+        // The ball and pins are lively; the lane must not be. Min keeps the
+        // lane's own low restitution instead of averaging it with the ball's.
+        .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
       ground,
     );
 
@@ -249,7 +281,8 @@ export class BowlingPhysics {
         RAPIER.ColliderDesc.cuboid(0.02, 0.09, length / 2)
           .setTranslation(side * (totalHalfWidth + 0.02), 0.07, lengthCentre)
           .setFriction(0.4)
-          .setRestitution(0.12),
+          .setRestitution(0.12)
+          .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
         ground,
       );
     }
@@ -269,7 +302,8 @@ export class BowlingPhysics {
             (kickbackStart + PIN_DECK_END) / 2,
           )
           .setFriction(0.35)
-          .setRestitution(0.38),
+          .setRestitution(0.38)
+          .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
         ground,
       );
     }
@@ -287,7 +321,8 @@ export class BowlingPhysics {
       )
         .setTranslation(0, -PIT_DEPTH - 0.05, pitCentreZ)
         .setFriction(0.5)
-        .setRestitution(0.02),
+        .setRestitution(0.02)
+        .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
       ground,
     );
     for (const side of [-1, 1] as const) {
@@ -303,7 +338,8 @@ export class BowlingPhysics {
             pitCentreZ,
           )
           .setFriction(0.4)
-          .setRestitution(0.1),
+          .setRestitution(0.1)
+          .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
         ground,
       );
     }
@@ -311,7 +347,8 @@ export class BowlingPhysics {
       RAPIER.ColliderDesc.cuboid(totalHalfWidth, PIT_DEPTH / 2 + 0.15, 0.06)
         .setTranslation(0, -PIT_DEPTH / 2 + 0.08, pitEnd)
         .setFriction(0.4)
-        .setRestitution(0.08),
+        .setRestitution(0.08)
+        .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
       ground,
     );
 
@@ -357,12 +394,8 @@ export class BowlingPhysics {
     );
 
     this.pins = sortedSpots.map((spot, renderIndex) => {
-      const pinMass = 1.55;
-      const pinRadius = 0.055;
-      const pinComHeight = 0.1; // real pins carry their weight low
-      const axialInertia = (pinMass * pinRadius * pinRadius) / 2;
-      const diametralInertia =
-        (pinMass * (3 * pinRadius * pinRadius + PIN_HEIGHT * PIN_HEIGHT)) / 12;
+      const transverseInertia = PIN_MASS * PIN_RG_SQUARED_HORIZONTAL;
+      const axialInertia = (PIN_MASS * PIN_AXIAL_RADIUS * PIN_AXIAL_RADIUS) / 2;
       const body = this.world.createRigidBody(
         RAPIER.RigidBodyDesc.dynamic()
           .setTranslation(spot.x, 0, spot.z)
@@ -370,12 +403,12 @@ export class BowlingPhysics {
           .setLinearDamping(PIN_LINEAR_DAMPING)
           .setAngularDamping(PIN_ANGULAR_DAMPING)
           .setAdditionalMassProperties(
-            pinMass,
-            { x: 0, y: pinComHeight, z: 0 },
+            PIN_MASS,
+            { x: 0, y: PIN_COM_HEIGHT, z: 0 },
             {
-              x: diametralInertia,
+              x: transverseInertia,
               y: axialInertia,
-              z: diametralInertia,
+              z: transverseInertia,
             },
             { x: 0, y: 0, z: 0, w: 1 },
           )
@@ -386,7 +419,7 @@ export class BowlingPhysics {
       desc
         .setTranslation(0, PIN_BASE_HEIGHT, 0)
         .setFriction(0.42)
-        .setRestitution(0.14)
+        .setRestitution(PIN_RESTITUTION)
         // Mass + COM + inertia are supplied on the rigid body; the shape
         // itself contributes no extra mass.
         .setDensity(0)
@@ -400,7 +433,7 @@ export class BowlingPhysics {
         )
           .setTranslation(0, PIN_BASE_HEIGHT / 2, 0)
           .setFriction(0.42)
-          .setRestitution(0.14)
+          .setRestitution(PIN_RESTITUTION)
           .setDensity(0)
           .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
         body,
@@ -424,12 +457,13 @@ export class BowlingPhysics {
         .setCcdEnabled(true)
         .setLinearDamping(BALL_LINEAR_DAMPING)
         .setAngularDamping(BALL_ANGULAR_DAMPING)
-        .setAdditionalMass(5.0),
+        .setAdditionalMass(BALL_MASS),
     );
     this.ballCollider = this.world.createCollider(
       RAPIER.ColliderDesc.ball(BALL_RADIUS)
         .setFriction(0.3)
-        .setRestitution(0.06)
+        .setRestitution(BALL_RESTITUTION)
+        .setDensity(0)
         .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
       this.ballBody,
     );
