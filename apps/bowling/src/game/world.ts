@@ -42,6 +42,7 @@ import {
 } from "./commentary";
 import { isSplit } from "./pin-splits";
 import { sharePlainMaterials } from "./material-sharing";
+import { mergeStaticMeshes } from "./merge-static-meshes";
 import { showToast, updateHud } from "../ui/state";
 import { createViewport, type Viewport } from "./viewport";
 import {
@@ -182,6 +183,9 @@ export class BowlingWorld {
 
     // One compiled program per shader instead of one per decorated mesh.
     sharePlainMaterials(scene);
+    mergeStaticMeshes(this.alley.group, {
+      skip: (object) => object.name === "pin-setter",
+    });
 
     this.cameraRig = new CameraRig(this.viewport.camera);
     (window as unknown as { __camera: unknown }).__camera =

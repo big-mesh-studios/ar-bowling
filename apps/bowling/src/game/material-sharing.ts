@@ -54,6 +54,19 @@ const sharedMaterials = new Map<
   MeshBasicMaterial | MeshLambertMaterial | MeshStandardMaterial
 >();
 
+const mapIds = new WeakMap<object, number>();
+let nextMapId = 1;
+const mapIdOf = (map: Texture | null): string => {
+  if (map === null) return "";
+  const object = map as unknown as object;
+  let id = mapIds.get(object);
+  if (id === undefined) {
+    id = nextMapId++;
+    mapIds.set(object, id);
+  }
+  return String(id);
+};
+
 const sharedFor = (kind: SharedKind, transparent: boolean): Material => {
   const key = `${kind}:${transparent ? "transparent" : "opaque"}`;
   const existing = sharedMaterials.get(key);
@@ -158,6 +171,45 @@ const applySurface = (material: Material, surface: Surface): void => {
   material.blending = surface.blending;
 };
 
+const surfaceKeyOf = (
+  kind: SharedKind,
+  transparent: boolean,
+  surface: Surface,
+): string =>
+  [
+    kind,
+    transparent ? "t" : "o",
+    surface.color,
+    surface.opacity,
+    surface.side,
+    surface.roughness,
+    surface.metalness,
+    surface.emissive,
+    mapIdOf(surface.map),
+    surface.depthTest ? 1 : 0,
+    surface.depthWrite ? 1 : 0,
+    surface.blending,
+  ].join("|");
+
+export interface MergeSurfaceInfo {
+  key: string;
+  surface: Surface;
+  material: Material;
+}
+
+const mergeInfo = new WeakMap<object, MergeSurfaceInfo>();
+
+export const getMergeSurfaceInfo = (
+  mesh: object,
+): MergeSurfaceInfo | undefined => mergeInfo.get(mesh);
+
+export const setMergeSurfaceInfo = (
+  mesh: object,
+  info: MergeSurfaceInfo,
+): void => {
+  mergeInfo.set(mesh, info);
+};
+
 /**
  * Replaces every plain basic/standard material in the tree with a shared one,
  * preserving its per-draw appearance via `onBeforeRender`.
@@ -199,6 +251,18 @@ export const sharePlainMaterials = (root: Object3D): void => {
   // Applied afterwards so toggling visibility and materials during the
   // traversal cannot disturb the walk.
   for (const { mesh, shared, surface } of rewrites) {
+    const kind: SharedKind = asBasic(shared)
+      ? (shared as MeshBasicMaterial).map !== null
+        ? "basic-mapped"
+        : "basic"
+      : asLambert(shared)
+        ? "lambert"
+        : "standard";
+    mergeInfo.set(mesh, {
+      key: surfaceKeyOf(kind, shared.transparent, surface),
+      surface,
+      material: shared,
+    });
     const previous = mesh.onBeforeRender;
     mesh.onBeforeRender = (renderer, scene, camera) => {
       applySurface(shared, surface);
