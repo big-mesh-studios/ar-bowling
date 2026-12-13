@@ -390,6 +390,8 @@ export class Alley {
   private readonly pinSpotPositions: { x: number; y: number; z: number }[] = [];
   private readonly dressingPinPositions: { x: number; y: number; z: number }[] =
     [];
+  private dressingPins: InstancedMesh | undefined;
+  private readonly dressingLaneRanges = new Map<number, { start: number; count: number }>();
 
   constructor(assets?: AlleyAssets) {
     this.group.name = "neon-lanes-alley";
@@ -503,6 +505,18 @@ export class Alley {
 
   update(dt: number): void {
     this.setter.update(dt);
+  }
+
+  /** Easter egg: hide static decor pins for a lane so physics pins can take over. */
+  hideDressingPinsForLane(laneIndex: number): void {
+    const pins = this.dressingPins;
+    const range = this.dressingLaneRanges.get(laneIndex);
+    if (!pins || !range) return;
+    const m = new Matrix4().makeScale(0, 0, 0);
+    for (let i = 0; i < range.count; i++) {
+      pins.setMatrixAt(range.start + i, m);
+    }
+    pins.instanceMatrix.needsUpdate = true;
   }
 
   dispose(): void {
@@ -714,6 +728,7 @@ export class Alley {
     );
 
     // Pin spots and dressing pins are instanced after every lane is built.
+    const dressingStart = this.dressingPinPositions.length;
     for (const spot of PIN_SPOTS) {
       this.pinSpotPositions.push({
         x: centre + spot.x,
@@ -727,6 +742,12 @@ export class Alley {
           z: spot.z,
         });
       }
+    }
+    if (laneIndex !== LIVE_LANE_INDEX) {
+      this.dressingLaneRanges.set(laneIndex, {
+        start: dressingStart,
+        count: this.dressingPinPositions.length - dressingStart,
+      });
     }
   }
 
@@ -769,6 +790,7 @@ export class Alley {
     }
     pins.instanceMatrix.needsUpdate = true;
     this.group.add(pins);
+    this.dressingPins = pins;
   }
 
   // ------------------------------------------------------------------

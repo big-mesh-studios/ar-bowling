@@ -28,6 +28,9 @@ import {
   AIM_LIMIT,
   ADDRESS_Z,
   PIN_DECK_END,
+  LANE_PITCH,
+  LIVE_LANE_INDEX,
+  GUTTER_WIDTH,
 } from "./physics-world";
 import { buildAlley, BOWLER_OFFSET_X, BOWLER_Z, type Alley } from "./alley";
 import { createPinRenderSet, type PinRenderSet } from "./pin-render";
@@ -83,6 +86,8 @@ export class BowlingWorld {
   private readonly bumperRender: Mesh[] = [];
   private readonly bowler: Bowler;
   private readonly alley: Alley;
+  private readonly extraPinSets = new Map<number, PinRenderSet>();
+  private readonly extraLanePinGeom: Parameters<typeof createPinRenderSet>[1];
 
   private mode: WorldMode = "address";
   private aimAngle = 0;
@@ -116,6 +121,7 @@ export class BowlingWorld {
 
     const scene = this.viewport.scene;
     const pinGeometry = toBufferGeometry(assets.pin);
+    this.extraLanePinGeom = pinGeometry;
     this.alley = buildAlley({
       laneWood: new DataTexture(
         assets.laneWood.pixels,
@@ -403,7 +409,11 @@ export class BowlingWorld {
   // ------------------------------------------------------------------
 
   /** Launch. `power` 0…1. `hookOverride` -1…1 else current `hook`. */
-  throwBall(power: number, hookOverride?: number): boolean {
+  throwBall(
+    power: number,
+    hookOverride?: number,
+    loft = 0,
+  ): boolean {
     if (!this.canThrow) return false;
     const clampedPower = clamp(power, 0, 1);
     const hookValue = clamp(hookOverride ?? this.hook, -1, 1);
@@ -414,6 +424,7 @@ export class BowlingWorld {
       power: clampedPower,
       hook: hookValue,
       originX: this.lanePosition,
+      loft,
     });
 
     this.mode = "rolling";
@@ -457,6 +468,7 @@ export class BowlingWorld {
       const settled = this.physics.update(dt);
       this.drainContacts();
       this.trackGutter();
+      this.checkEasterEggLane();
       if (settled) this.finalizeRoll();
     }
 
@@ -673,6 +685,33 @@ export class BowlingWorld {
   // Render sync
   // ------------------------------------------------------------------
 
+  private checkEasterEggLane(): void {
+    const x = this.physics.ballPosition().x;
+    // Quick reject: still on/near home lane.
+    if (Math.abs(x) < LANE_HALF_WIDTH + GUTTER_WIDTH) return;
+    const laneX = this.physics.activateLaneAtX(x);
+    if (laneX === undefined) return;
+    if (this.extraPinSets.has(laneX)) return;
+
+    // First time this lane is entered: create renderable pins and hide decor pins.
+    const render = createPinRenderSet(10, this.extraLanePinGeom);
+    render.group.name = `easter-pins-${laneX}`;
+    this.viewport.scene.add(render.group);
+    const poses = this.physics.extraLanePinPoses(laneX);
+    if (poses) {
+      for (let index = 0; index < poses.length; index++) {
+        const pose = poses[index];
+        if (!pose) continue;
+        render.write(index, pose.x, pose.y, pose.z, pose.qx, pose.qy, pose.qz, pose.qw, pose.enabled);
+      }
+      render.commit();
+    }
+    this.extraPinSets.set(laneX, render);
+
+    const laneIndex = Math.round(laneX / LANE_PITCH) + LIVE_LANE_INDEX;
+    this.alley.hideDressingPinsForLane(laneIndex);
+  }
+
   private syncRender(): void {
     const ballPos =
       this.mode === "address"
@@ -703,6 +742,27 @@ export class BowlingWorld {
       );
     }
     this.pins.commit();
+
+    for (const [laneX, render] of this.extraPinSets) {
+      const poses = this.physics.extraLanePinPoses(laneX);
+      if (!poses) continue;
+      for (let index = 0; index < poses.length; index++) {
+        const pose = poses[index];
+        if (pose === undefined) continue;
+        render.write(
+          index,
+          pose.x,
+          pose.y,
+          pose.z,
+          pose.qx,
+          pose.qy,
+          pose.qz,
+          pose.qw,
+          pose.enabled,
+        );
+      }
+      render.commit();
+    }
   }
 
   private updateAimLine(): void {

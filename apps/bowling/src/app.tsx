@@ -35,8 +35,15 @@ import type { ThrowStep } from "./ui/state";
 let charging = false;
 let chargeStartedAt = 0;
 let chargeFrame = 0;
+let chargeLoft = 0;
 let worldRef: BowlingWorld | undefined;
 let throwStep: ThrowStep = "position";
+
+// Easter egg: upward pointer movement during the power charge gives the ball a
+// lofted release so it can bounce down the lane. Scales linearly with upward
+// pointer/finger travel during the charge.
+const CHARGE_LOFT_PER_PX = 0.045;
+const MAX_CHARGE_LOFT = 8;
 
 const setThrowStep = (step: ThrowStep): void => {
   throwStep = step;
@@ -50,6 +57,7 @@ function cancelCharge(): void {
     cancelAnimationFrame(chargeFrame);
     chargeFrame = 0;
   }
+  chargeLoft = 0;
   updateHud({ charging: false, power: 0, overcharge: 0 });
   worldRef?.setCharging(0);
 }
@@ -59,6 +67,7 @@ function startCharge(): void {
   if (throwStep !== "power") return;
   charging = true;
   chargeStartedAt = performance.now();
+  chargeLoft = 0;
   updateHud({ charging: true, power: manualPowerFor(0), overcharge: 0 });
   worldRef.setCharging(manualPowerFor(0));
 
@@ -88,7 +97,9 @@ function releaseCharge(
   const held = performance.now() - chargeStartedAt;
   const power = overrides.power ?? manualPowerFor(held);
   const overcharge = manualOverchargeFor(held);
+  const loft = overrides.power === undefined ? chargeLoft : 0;
   charging = false;
+  chargeLoft = 0;
   if (chargeFrame !== 0) {
     cancelAnimationFrame(chargeFrame);
     chargeFrame = 0;
@@ -105,7 +116,7 @@ function releaseCharge(
     worldRef.setAim(worldRef.aim + manualAimErrorFor(held));
   }
 
-  const thrown = worldRef.throwBall(power, overrides.hook);
+  const thrown = worldRef.throwBall(power, overrides.hook, loft);
   if (thrown) {
     setThrowStep("position");
     if (overcharge > 0.02 && overrides.power === undefined) {
@@ -228,6 +239,11 @@ export default function App() {
       onChargeStart: () => startCharge(),
       onChargeRelease: () => releaseCharge(),
       onChargeCancel: () => cancelCharge(),
+      onChargeMove: (_dx, dy) => {
+        if (!charging) return;
+        // Negative dy = pointer moved up; accumulate as loft (easter egg).
+        chargeLoft = Math.max(0, Math.min(MAX_CHARGE_LOFT, chargeLoft - dy * CHARGE_LOFT_PER_PX));
+      },
       onOrbit: (dx, dy) => world?.orbitCamera(dx, dy),
       onZoom: (delta) => world?.zoomCamera(delta),
       onCycleCamera: () => world?.cycleCamera(),

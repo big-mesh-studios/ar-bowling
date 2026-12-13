@@ -87,6 +87,16 @@ export const AIM_LIMIT = (85 * Math.PI) / 180; // ±85° (wide for bumper fun)
 export const LANE_GAP = 1.3;
 export const LANE_PITCH = LANE_WIDTH + GUTTER_WIDTH * 2 + LANE_GAP;
 
+export const LANE_COUNT = 10;
+export const LIVE_LANE_INDEX = 4;
+/** X offset of a lane from the live/home lane (which is 0). */
+export const laneOffsetForIndex = (index: number): number =>
+  (index - LIVE_LANE_INDEX) * LANE_PITCH;
+export const ALL_LANE_OFFSETS: readonly number[] = Array.from(
+  { length: LANE_COUNT },
+  (_, index) => laneOffsetForIndex(index),
+);
+
 // Bumper rails.
 const BUMPER_HEIGHT = 0.085;
 const BUMPER_THICKNESS = 0.03;
@@ -231,8 +241,12 @@ export class BowlingPhysics {
   readonly ballBody: RAPIER.RigidBody;
   readonly ballCollider: RAPIER.Collider;
   readonly pins: PinState[];
+  /** Pins for other visual lanes, keyed by lane X offset. Easter-egg only. */
+  readonly extraLanePins = new Map<number, PinState[]>();
   readonly bumperLeft: RAPIER.Collider;
   readonly bumperRight: RAPIER.Collider;
+  private readonly ground: RAPIER.RigidBody;
+  private readonly builtExtraLanes = new Set<number>();
 
   private readonly eventQueue: RAPIER.EventQueue;
   private readonly pinHandles = new Set<number>();
@@ -262,6 +276,7 @@ export class BowlingPhysics {
     const totalHalfWidth = LANE_HALF_WIDTH + GUTTER_WIDTH;
 
     const ground = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed());
+    this.ground = ground;
 
     // Playing surface + approach. The lane ends at the pin deck; beyond it is
     // the pit, so a ball that passes the head pin falls out of play.
@@ -356,6 +371,26 @@ export class BowlingPhysics {
         .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
       ground,
     );
+
+
+    // Static gap bridges so a lofted ball can cross between lanes (easter egg).
+    // Static only: no per-frame physics cost.
+    for (let i = 0; i < ALL_LANE_OFFSETS.length - 1; i++) {
+      const a = ALL_LANE_OFFSETS[i]!;
+      const b = ALL_LANE_OFFSETS[i + 1]!;
+      const left = a + LANE_HALF_WIDTH + GUTTER_WIDTH;
+      const right = b - (LANE_HALF_WIDTH + GUTTER_WIDTH);
+      const w = right - left;
+      if (w <= 0) continue;
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(w / 2, 0.05, length / 2)
+          .setTranslation((left + right) / 2, -0.05, lengthCentre)
+          .setFriction(0.5)
+          .setRestitution(0.02)
+          .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
+        ground,
+      );
+    }
 
     // Bumpers inside both gutters, full length, disabled by default.
     const bumperCentreZ = PIN_DECK_END / 2;
@@ -477,6 +512,174 @@ export class BowlingPhysics {
     this.resetFullRack();
   }
 
+  private createPinSet(
+    laneX: number,
+    renderIndexBase: number,
+    startEnabled: boolean,
+  ): PinState[] {
+    const hullPoints = pinMesh(24, 32).positions;
+    const sortedSpots = PIN_SPOTS.slice().sort((a, b) => a.pinNumber - b.pinNumber);
+    return sortedSpots.map((spot, index) => {
+      const transverseInertia = PIN_MASS * PIN_RG_SQUARED_HORIZONTAL;
+      const axialInertia = (PIN_MASS * PIN_AXIAL_RADIUS * PIN_AXIAL_RADIUS) / 2;
+      const body = this.world.createRigidBody(
+        RAPIER.RigidBodyDesc.dynamic()
+          .setTranslation(laneX + spot.x, 0, spot.z)
+          .setCanSleep(true)
+          .setLinearDamping(PIN_LINEAR_DAMPING)
+          .setAngularDamping(PIN_ANGULAR_DAMPING)
+          .setAdditionalMassProperties(
+            PIN_MASS,
+            { x: 0, y: PIN_COM_HEIGHT, z: 0 },
+            { x: transverseInertia, y: axialInertia, z: transverseInertia },
+            { x: 0, y: 0, z: 0, w: 1 },
+          )
+          .setAdditionalSolverIterations(4),
+      );
+      const hull = RAPIER.ColliderDesc.convexHull(hullPoints);
+      const desc = hull ?? RAPIER.ColliderDesc.cylinder(PIN_HEIGHT / 2, 0.045);
+      desc
+        .setTranslation(0, PIN_BASE_HEIGHT, 0)
+        .setFriction(0.42)
+        .setRestitution(PIN_RESTITUTION)
+        .setDensity(0)
+        .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
+      const hullCollider = this.world.createCollider(desc, body);
+      const baseCollider = this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(
+          PIN_BASE_HALF_WIDTH,
+          PIN_BASE_HEIGHT / 2,
+          PIN_BASE_HALF_WIDTH,
+        )
+          .setTranslation(0, PIN_BASE_HEIGHT / 2, 0)
+          .setFriction(0.42)
+          .setRestitution(PIN_RESTITUTION)
+          .setDensity(0)
+          .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS),
+        body,
+      );
+      const colliders = [hullCollider, baseCollider] as const;
+      for (const collider of colliders) this.pinHandles.add(collider.handle);
+      if (!startEnabled) {
+        for (const collider of colliders) collider.setEnabled(false);
+        body.setBodyType(RAPIER.RigidBodyType.Fixed, true);
+        body.sleep();
+      }
+      return {
+        pinNumber: spot.pinNumber,
+        origin: { x: laneX + spot.x, z: spot.z },
+        body,
+        colliders,
+        renderIndex: renderIndexBase + index,
+        enabled: startEnabled,
+      };
+    });
+  }
+
+  private ensureLaneBuilt(laneX: number): void {
+    if (laneX === 0 || this.builtExtraLanes.has(laneX)) return;
+    this.builtExtraLanes.add(laneX);
+
+    const laneStart = LANE_START;
+    const laneEnd = PIN_DECK_END;
+    const length = laneStart - laneEnd;
+    const lengthCentre = (laneStart + laneEnd) / 2;
+    const totalHalfWidth = LANE_HALF_WIDTH + GUTTER_WIDTH;
+    const ground = this.ground;
+
+    // Static lane geometry (so the ball can land/roll there).
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(LANE_HALF_WIDTH, 0.05, length / 2)
+        .setTranslation(laneX, -0.05, lengthCentre)
+        .setFriction(0.55)
+        .setRestitution(0.02)
+        .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
+      ground,
+    );
+    addGutterColliders(this.world, ground, -1, laneX, PIN_DECK_END);
+    addGutterColliders(this.world, ground, 1, laneX, PIN_DECK_END);
+    for (const side of [-1, 1] as const) {
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(0.02, 0.09, length / 2)
+          .setTranslation(laneX + side * (totalHalfWidth + 0.02), 0.07, lengthCentre)
+          .setFriction(0.4)
+          .setRestitution(0.12)
+          .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
+        ground,
+      );
+    }
+
+    const kbStart = -(HEADPIN_DISTANCE - 0.55);
+    for (const side of [-1, 1] as const) {
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(0.025, 0.24, Math.abs(PIN_DECK_END - kbStart) / 2)
+          .setTranslation(laneX + side * (LANE_HALF_WIDTH + 0.03), 0.24, (kbStart + PIN_DECK_END) / 2)
+          .setFriction(0.35)
+          .setRestitution(0.38)
+          .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
+        ground,
+      );
+    }
+
+    const pStart = PIN_DECK_END;
+    const pEnd = PIN_DECK_END - BACK_WALL_MARGIN;
+    const pCentreZ = (pStart + pEnd) / 2;
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(totalHalfWidth, 0.05, Math.abs(pEnd - pStart) / 2)
+        .setTranslation(laneX, -PIT_DEPTH - 0.05, pCentreZ)
+        .setFriction(0.5)
+        .setRestitution(0.02)
+        .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
+      ground,
+    );
+    for (const side of [-1, 1] as const) {
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cuboid(0.04, PIT_DEPTH / 2 + 0.15, Math.abs(pEnd - pStart) / 2)
+          .setTranslation(laneX + side * (totalHalfWidth + 0.04), -PIT_DEPTH / 2 + 0.08, pCentreZ)
+          .setFriction(0.4)
+          .setRestitution(0.1)
+          .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
+        ground,
+      );
+    }
+    this.world.createCollider(
+      RAPIER.ColliderDesc.cuboid(totalHalfWidth, PIT_DEPTH / 2 + 0.15, 0.06)
+        .setTranslation(laneX, -PIT_DEPTH / 2 + 0.08, pEnd)
+        .setFriction(0.4)
+        .setRestitution(0.08)
+        .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Min),
+      ground,
+    );
+
+    // Pins for this lane, created active when the ball actually enters.
+    const pins = this.createPinSet(laneX, 0, true);
+    this.extraLanePins.set(laneX, pins);
+  }
+
+  /** Ensure the nearest non-home lane exists and is awake (easter egg). */
+  activateLaneAtX(x: number): number | undefined {
+    const laneX = this.laneOffsetForX(x);
+    if (Math.abs(x - laneX) > LANE_PITCH * 0.5) return undefined;
+    if (laneX === 0) return undefined;
+    this.ensureLaneBuilt(laneX);
+    const pins = this.extraLanePins.get(laneX);
+    if (pins) for (const pin of pins) pin.body.wakeUp();
+    return laneX;
+  }
+
+  laneOffsetForX(x: number): number {
+    let best = 0;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const laneX of ALL_LANE_OFFSETS) {
+      const dist = Math.abs(x - laneX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = laneX;
+      }
+    }
+    return best;
+  }
+
   // ------------------------------------------------------------------
   // Ball
   // ------------------------------------------------------------------
@@ -519,16 +722,19 @@ export class BowlingPhysics {
   /**
    * Launch. `aim` radians off straight down the lane; `power` 0…1;
    * `hook` -1…1 lateral spin; `originX` lane shuffle. Returns launch speed.
+   * `loft` adds a small upward release velocity (easter egg).
    */
   launch(options: {
     readonly aim: number;
     readonly power: number;
     readonly hook?: number;
     readonly originX?: number;
+    readonly loft?: number;
   }): number {
     const aim = clamp(options.aim, -AIM_LIMIT, AIM_LIMIT);
     const power = clamp(options.power, 0, 1);
     const hook = clamp(options.hook ?? 0, -1, 1);
+    const loft = clamp(options.loft ?? 0, 0, 8);
     const speed = MIN_THROW_SPEED + power * (MAX_THROW_SPEED - MIN_THROW_SPEED);
     const originX = clamp(options.originX ?? 0, -SHUFFLE_LIMIT, SHUFFLE_LIMIT);
 
@@ -538,7 +744,7 @@ export class BowlingPhysics {
     const vz = forwardZ * speed;
 
     this.resetBall(originX);
-    this.ballBody.setLinvel({ x: vx, y: 0, z: vz }, true);
+    this.ballBody.setLinvel({ x: vx, y: loft, z: vz }, true);
     // Rolling without slip: ωx = v/R. A component of spin about Z gives the
     // ball its late lateral hook; positive hook curves to the bowler's right.
     const spin = speed / BALL_RADIUS;
@@ -569,6 +775,27 @@ export class BowlingPhysics {
 
   pinPoses(): PinPose[] {
     return this.pins.map((pin) => {
+      const p = pin.body.translation();
+      const q = pin.body.rotation();
+      return {
+        pinNumber: pin.pinNumber,
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        qx: q.x,
+        qy: q.y,
+        qz: q.z,
+        qw: q.w,
+        standing: pin.enabled && this.isPinStanding(pin),
+        enabled: pin.enabled,
+      };
+    });
+  }
+
+  extraLanePinPoses(laneX: number): PinPose[] | undefined {
+    const pins = this.extraLanePins.get(laneX);
+    if (!pins) return undefined;
+    return pins.map((pin) => {
       const p = pin.body.translation();
       const q = pin.body.rotation();
       return {

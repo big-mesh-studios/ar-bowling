@@ -24,6 +24,8 @@ export interface InputHandlers {
   onChargeStart(): void;
   onChargeRelease(): void;
   onChargeCancel(): void;
+  /** Optional: pointer movement while charging (easter-egg loft pitch). */
+  onChargeMove?(dx: number, dy: number): void;
   onOrbit(deltaX: number, deltaY: number): void;
   onZoom(delta: number): void;
   onCycleCamera(): void;
@@ -245,6 +247,8 @@ export function createBowlingInput(
         return;
       }
       chargingPointer = event.pointerId;
+      lastDragX = event.clientX;
+      lastDragY = event.clientY;
       handlers.onChargeStart();
       return;
     }
@@ -304,6 +308,16 @@ export function createBowlingInput(
         if (dx !== 0 || dy !== 0) pointerDragged = true;
       }
       if (dx !== 0 || dy !== 0) handlers.onMove(dx, dy);
+      lastDragX = event.clientX;
+      lastDragY = event.clientY;
+      return;
+    }
+
+    // Easter egg: moving up while charging adds loft to the throw.
+    if (chargingPointer === event.pointerId) {
+      if (handlers.onChargeMove && (dx !== 0 || dy !== 0)) {
+        handlers.onChargeMove(dx, dy);
+      }
       lastDragX = event.clientX;
       lastDragY = event.clientY;
       return;
