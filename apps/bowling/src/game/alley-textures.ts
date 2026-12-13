@@ -1,10 +1,12 @@
 /**
  * Procedural textures for the alley: glossy lane boards and glowing neon
- * signage. No image assets; everything is generated at start-up.
+ * signage. No image assets; the pure pixel generation runs in the asset worker,
+ * while the DOM-dependent sign lettering stays on the main thread.
  */
 
 import { DataTexture, Texture } from "@random-mesh/rmsl/scene";
 import { PerlinNoise } from "@ar-bowling/geometry";
+import type { TextureData } from "./asset-protocol";
 
 const clamp = (value: number, lo: number, hi: number): number =>
   Math.max(lo, Math.min(hi, value));
@@ -24,12 +26,31 @@ export interface WoodTextureOptions {
   readonly brightness?: number;
 }
 
+export const LANE_WOOD_OPTIONS: WoodTextureOptions = {
+  seed: 2026,
+  boards: 38,
+  dark: [0.16, 0.09, 0.05],
+  light: [0.62, 0.36, 0.19],
+  brightness: 1.15,
+};
+
+export const APPROACH_WOOD_OPTIONS: WoodTextureOptions = {
+  seed: 881,
+  boards: 26,
+  dark: [0.09, 0.065, 0.05],
+  light: [0.34, 0.24, 0.16],
+  brightness: 0.95,
+  height: 512,
+};
+
 /**
- * A long, glossy lane finish: narrow boards, dark seams and stretched grain.
- * The texture is sampled by a lit material so point lights slide across the
- * boards as the camera moves.
+ * Generates the RGBA pixels for a long, glossy lane finish: narrow boards,
+ * dark seams and stretched grain. Pure, so the worker can run it.
  */
-export function makeWoodTexture(options: WoodTextureOptions = {}): DataTexture {
+export function woodPixels(
+  options: WoodTextureOptions = {},
+  onProgress?: (done: number, total: number) => void,
+): TextureData {
   const width = options.width ?? 256;
   const height = options.height ?? 1024;
   const boards = Math.max(4, options.boards ?? 36);
@@ -55,7 +76,8 @@ export function makeWoodTexture(options: WoodTextureOptions = {}): DataTexture {
       const boardTone = ((board * 37) % 13) / 12;
       const grain =
         noise.fbm2(px * 0.055 + board * 19.7, py * 0.007, 3) * 0.5 + 0.5;
-      const fleck = noise.noise2(px * 0.9 + board * 5.1, py * 0.045) * 0.5 + 0.5;
+      const fleck =
+        noise.noise2(px * 0.9 + board * 5.1, py * 0.045) * 0.5 + 0.5;
 
       let value =
         (0.2 + boardTone * 0.18 + grain * 0.42 + fleck * 0.2) * brightness;
@@ -71,9 +93,23 @@ export function makeWoodTexture(options: WoodTextureOptions = {}): DataTexture {
       pixels[offset + 2] = Math.round(clamp(b, 0, 1) * 255);
       pixels[offset + 3] = 255;
     }
+    if (onProgress !== undefined && py % 128 === 0) {
+      onProgress(py, height);
+    }
   }
 
-  return new DataTexture(pixels, width, height);
+  onProgress?.(height, height);
+  return { pixels, width, height };
+}
+
+/**
+ * A long, glossy lane finish: narrow boards, dark seams and stretched grain.
+ * The texture is sampled by a lit material so point lights slide across the
+ * boards as the camera moves.
+ */
+export function makeWoodTexture(options: WoodTextureOptions = {}): DataTexture {
+  const data = woodPixels(options);
+  return new DataTexture(data.pixels, data.width, data.height);
 }
 
 export interface SignTextureOptions {

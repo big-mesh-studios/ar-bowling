@@ -52,6 +52,19 @@ const CLATTER_VARIANTS = [
 const clamp = (value: number, lo: number, hi: number): number =>
   Math.max(lo, Math.min(hi, value));
 
+/**
+ * Creates and resumes Howler's AudioContext while the browser still sees a
+ * user gesture. The world is built after the loading screen paints, so
+ * `GameAudio.unlock()` alone would arrive too late on browsers that require
+ * the resume call to be inside the click.
+ */
+export const primeAudio = (): void => {
+  const volume = Howler.volume();
+  Howler.volume(volume);
+  const context = Howler.ctx as AudioContext | undefined;
+  if (context?.state === "suspended") void context.resume();
+};
+
 export class GameAudio {
   private readonly sounds = new Map<SoundName, Howl>();
   private readonly rolling: Howl;

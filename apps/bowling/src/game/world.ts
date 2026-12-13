@@ -6,7 +6,13 @@
  * state is published to Solid at HUD cadence.
  */
 
-import { Mesh, MeshBasicMaterial, BoxGeometry } from "@random-mesh/rmsl/scene";
+import {
+  BoxGeometry,
+  DataTexture,
+  Mesh,
+  MeshBasicMaterial,
+  type Material,
+} from "@random-mesh/rmsl/scene";
 import type { PoseLandmark } from "@ar-bowling/vision";
 import {
   BALL_RADIUS,
@@ -24,8 +30,9 @@ import {
   PIN_DECK_END,
 } from "./physics-world";
 import { buildAlley, BOWLER_OFFSET_X, BOWLER_Z, type Alley } from "./alley";
-import { createPinRenderMesh } from "./pin-render";
-import { ballMaterial, ballWithFingerHoles } from "./ball-mesh";
+import { createPinRenderSet, type PinRenderSet } from "./pin-render";
+import { ballMaterial } from "./ball-mesh";
+import { toBufferGeometry, type BakedAssets } from "./asset-protocol";
 import { Bowler } from "./bowler";
 import { GameAudio } from "./audio";
 import {
@@ -34,8 +41,13 @@ import {
   type CommentaryCue,
 } from "./commentary";
 import { isSplit } from "./pin-splits";
+import { sharePlainMaterials } from "./material-sharing";
 import { showToast, updateHud } from "../ui/state";
 import { createViewport, type Viewport } from "./viewport";
+import {
+  createResolutionController,
+  type ResolutionController,
+} from "../render/resolution-controller";
 
 const clamp = (value: number, lo: number, hi: number): number =>
   Math.max(lo, Math.min(hi, value));
@@ -60,9 +72,12 @@ export class BowlingWorld {
   readonly cameraRig: CameraRig;
   readonly audio = new GameAudio();
   readonly commentary = new Commentary();
+  readonly resolution: ResolutionController;
+  /** Resolves after the first frame has actually been submitted to WebGL. */
+  readonly firstFrame: Promise<void>;
 
   private readonly ball: Mesh;
-  private readonly pinMeshes: Mesh[] = [];
+  private readonly pins: PinRenderSet;
   private readonly aimLine: Mesh;
   private readonly bumperRender: Mesh[] = [];
   private readonly bowler: Bowler;
@@ -80,13 +95,39 @@ export class BowlingWorld {
   private readonly lastBallPosition = { x: 0, y: BALL_RADIUS, z: ADDRESS_Z };
   private gutterAnnounced = false;
   private inGutter = false;
+  private started = false;
+  private frameCount = 0;
+  private fpsClock = 0;
+  private fps = 0;
+  private resolveFirstFrame: (() => void) | undefined;
 
-  constructor(canvas: HTMLCanvasElement, players: readonly BowlingPlayer[]) {
+  constructor(
+    canvas: HTMLCanvasElement,
+    players: readonly BowlingPlayer[],
+    assets: BakedAssets,
+  ) {
     this.viewport = createViewport(canvas);
     this.viewport.setBackground(0x05060c);
+    this.resolution = createResolutionController(this.viewport);
+    this.firstFrame = new Promise((resolve) => {
+      this.resolveFirstFrame = resolve;
+    });
 
     const scene = this.viewport.scene;
-    this.alley = buildAlley();
+    const pinGeometry = toBufferGeometry(assets.pin);
+    this.alley = buildAlley({
+      laneWood: new DataTexture(
+        assets.laneWood.pixels,
+        assets.laneWood.width,
+        assets.laneWood.height,
+      ),
+      approachWood: new DataTexture(
+        assets.approachWood.pixels,
+        assets.approachWood.width,
+        assets.approachWood.height,
+      ),
+      pinGeometry,
+    });
     scene.add(this.alley.group);
     (window as unknown as { __scene: unknown }).__scene = scene;
 
@@ -95,18 +136,22 @@ export class BowlingWorld {
 
     // Ball render mesh with drilled finger holes + swirly perlin material.
     const playerColour = this.colourForPlayer(0);
-    const ballGeometry = ballWithFingerHoles(BALL_RADIUS);
-    const ballMat = ballMaterial(playerColour);
+    const ballGeometry = toBufferGeometry(assets.ball);
+    const ballMat = ballMaterial(
+      playerColour,
+      new DataTexture(
+        assets.swirl.pixels,
+        assets.swirl.width,
+        assets.swirl.height,
+      ),
+    );
     this.ball = new Mesh(ballGeometry, ballMat);
     this.ball.name = "bowling-ball";
     scene.add(this.ball);
 
-    for (let index = 0; index < 10; index++) {
-      const pin = createPinRenderMesh();
-      pin.name = `pin-${index + 1}`;
-      scene.add(pin);
-      this.pinMeshes.push(pin);
-    }
+    this.pins = createPinRenderSet(10, pinGeometry);
+    this.pins.group.name = "playable-pins";
+    scene.add(this.pins.group);
 
     // Bumper render rails (inside both gutters).
     const bumperMaterial = new MeshBasicMaterial({ color: 0x2e7bff });
@@ -135,8 +180,12 @@ export class BowlingWorld {
     this.bowler = new Bowler(playerColour);
     scene.add(this.bowler.root);
 
+    // One compiled program per shader instead of one per decorated mesh.
+    sharePlainMaterials(scene);
+
     this.cameraRig = new CameraRig(this.viewport.camera);
-    (window as unknown as { __camera: unknown }).__camera = this.viewport.camera;
+    (window as unknown as { __camera: unknown }).__camera =
+      this.viewport.camera;
     (window as unknown as { __rig: unknown }).__rig = this.cameraRig;
     this.cameraRig.autoTarget(
       "address",
@@ -149,7 +198,93 @@ export class BowlingWorld {
     this.syncRender();
     this.publish();
     this.announceMatchStart();
+  }
 
+  /**
+   * Compiles the scene's shaders a few materials at a time, yielding to the
+   * browser between groups.
+   *
+   * The renderer compiles a program synchronously, keyed by material and
+   * instancing variant, so a cold shader cache turns the first full render
+   * into one enormous task — on this game's ten-lane bank that used to be
+   * nearly a hundred programs. The loading screen is on top of the canvas but
+   * cannot repaint during a task that long, which is what the browser reports
+   * as a frozen page. Rendering visible subsets instead gives each compile its
+   * own task, so the loading bar keeps moving, and by the time `start()` runs
+   * every program is already cached.
+   */
+  async warmShaders(
+    onProgress?: (done: number, total: number) => void,
+  ): Promise<void> {
+    const scene = this.viewport.scene;
+    // The renderer keys its program cache on the material plus the instancing
+    // variant the mesh asks for (plain, instanced, colour-tinted instances).
+    // Grouping by material alone would put three programs in one render, and
+    // three back-to-back compiles are exactly the long task this method is
+    // meant to avoid.
+    const groups = new Map<Material, Map<string, Mesh[]>>();
+    const visibility = new Map<Mesh, boolean>();
+
+    scene.traverse((object) => {
+      if (!object.isMesh) return;
+      const mesh = object as Mesh;
+      const instanced = (object as { isInstancedMesh?: boolean })
+        .isInstancedMesh;
+      const tinted =
+        instanced === true &&
+        (object as { instanceColor?: unknown }).instanceColor != null;
+      const variant =
+        instanced === true
+          ? tinted
+            ? "instanced+colour"
+            : "instanced"
+          : "plain";
+      visibility.set(mesh, mesh.visible);
+      let byVariant = groups.get(mesh.material);
+      if (byVariant === undefined) {
+        byVariant = new Map();
+        groups.set(mesh.material, byVariant);
+      }
+      const group = byVariant.get(variant);
+      if (group === undefined) byVariant.set(variant, [mesh]);
+      else group.push(mesh);
+    });
+
+    const all = [...groups.values()].flatMap((byVariant) => [
+      ...byVariant.values(),
+    ]);
+    for (const meshes of all) {
+      for (const mesh of meshes) mesh.visible = false;
+    }
+
+    let done = 0;
+    while (done < all.length) {
+      const frameStart = performance.now();
+      do {
+        const meshes = all[done]!;
+        for (const mesh of meshes) mesh.visible = true;
+        this.viewport.renderer.render(scene, this.viewport.camera);
+        for (const mesh of meshes) mesh.visible = false;
+        done += 1;
+        // One slow compile already took the frame's whole budget; anything
+        // more would only lengthen the same task.
+      } while (done < all.length && performance.now() - frameStart < 12);
+      onProgress?.(done, all.length);
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
+    }
+
+    for (const [mesh, wasVisible] of visibility) mesh.visible = wasVisible;
+    // The first complete frame; its programs were all compiled above.
+    this.viewport.renderer.render(scene, this.viewport.camera);
+    onProgress?.(all.length, all.length);
+  }
+
+  /** Starts the game loop. Call after `warmShaders` so the first frame is quick. */
+  start(): void {
+    if (this.disposed || this.started) return;
+    this.started = true;
     this.viewport.renderer.setAnimationLoop((time) => this.frame(time));
   }
 
@@ -179,6 +314,11 @@ export class BowlingWorld {
 
   get spin(): number {
     return this.hook;
+  }
+
+  /** The render-resolution setting, for the debug console. */
+  get resolutionControl(): ResolutionController {
+    return this.resolution;
   }
 
   // ------------------------------------------------------------------
@@ -294,9 +434,20 @@ export class BowlingWorld {
   private frame(timeMs: number): void {
     if (this.disposed) return;
     const time = timeMs / 1000;
+    const gapMs = this.lastFrame === 0 ? 0 : (time - this.lastFrame) * 1000;
     const dt =
       this.lastFrame === 0 ? 1 / 60 : Math.min(0.05, time - this.lastFrame);
     this.lastFrame = time;
+
+    // Feed the real gap between animation frames, not the clamped physics
+    // step: the scaler judges whether the display deadline was met.
+    this.resolution.update(gapMs);
+    this.frameCount += 1;
+    if (time - this.fpsClock >= 0.5) {
+      this.fps = Math.round(this.frameCount / (time - this.fpsClock));
+      this.frameCount = 0;
+      this.fpsClock = time;
+    }
 
     if (this.mode === "rolling") {
       const settled = this.physics.update(dt);
@@ -319,7 +470,11 @@ export class BowlingWorld {
     // The avatar stands at the edge of the approach, beside the ball, so the
     // camera behind the shot always sees the lane rather than the avatar's
     // back.
-    this.bowler.place(this.lanePosition + BOWLER_OFFSET_X, this.aimAngle, BOWLER_Z);
+    this.bowler.place(
+      this.lanePosition + BOWLER_OFFSET_X,
+      this.aimAngle,
+      BOWLER_Z,
+    );
     this.bowler.idle(time, dt, this.lastPose);
 
     const ballPos =
@@ -354,6 +509,11 @@ export class BowlingWorld {
     }
 
     this.viewport.renderer.render(this.viewport.scene, this.viewport.camera);
+    if (this.resolveFirstFrame !== undefined) {
+      const resolve = this.resolveFirstFrame;
+      this.resolveFirstFrame = undefined;
+      resolve();
+    }
   }
 
   private trackGutter(): void {
@@ -523,14 +683,22 @@ export class BowlingWorld {
     }
 
     const poses = this.physics.pinPoses();
-    for (let index = 0; index < this.pinMeshes.length; index++) {
-      const render = this.pinMeshes[index]!;
+    for (let index = 0; index < poses.length; index++) {
       const pose = poses[index];
       if (pose === undefined) continue;
-      render.visible = pose.enabled;
-      render.position.set(pose.x, pose.y, pose.z);
-      render.quaternion.set(pose.qx, pose.qy, pose.qz, pose.qw);
+      this.pins.write(
+        index,
+        pose.x,
+        pose.y,
+        pose.z,
+        pose.qx,
+        pose.qy,
+        pose.qz,
+        pose.qw,
+        pose.enabled,
+      );
     }
+    this.pins.commit();
   }
 
   private updateAimLine(): void {
@@ -579,6 +747,7 @@ export class BowlingWorld {
       hook: this.hook,
       cameraMode: this.cameraRig.mode,
       final: this.match.matchComplete,
+      fps: this.fps,
     });
   }
 
@@ -606,7 +775,7 @@ export class BowlingWorld {
     this.physics.dispose();
     this.alley.dispose();
     this.bowler.dispose();
-    for (const pin of this.pinMeshes) pin.geometry.dispose();
+    this.pins.dispose();
     this.ball.geometry.dispose();
     this.aimLine.geometry.dispose();
     this.viewport.dispose();

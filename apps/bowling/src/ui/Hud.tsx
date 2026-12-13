@@ -5,6 +5,7 @@ import { hud } from "./state";
 import { Scoreboard } from "./Scoreboard";
 import { CurrentFrameCard } from "./CurrentFrameCard";
 import { FullscreenButton } from "./FullscreenButton";
+import { ConsoleButton } from "./ConsoleButton";
 import { CameraDialog } from "./CameraDialog";
 import { Toast } from "./Toast";
 
@@ -173,6 +174,8 @@ export function Hud(props: HudProps) {
           </span>
         </div>
 
+        <span class="fps-pill">{hud().fps} fps</span>
+
         <Show when={showCurrentFrame()}>
           <CurrentFrameCard />
         </Show>
@@ -204,6 +207,7 @@ export function Hud(props: HudProps) {
           {hud().audioMuted ? "🔇" : "🔊"}
         </button>
 
+        <ConsoleButton />
         <FullscreenButton />
       </header>
 
@@ -368,7 +372,11 @@ export function Hud(props: HudProps) {
           <button type="button" class="action" onClick={props.onCycleCamera}>
             Camera
           </button>
-          <button type="button" class="action" onClick={() => setCameraOpen(true)}>
+          <button
+            type="button"
+            class="action"
+            onClick={() => setCameraOpen(true)}
+          >
             Webcam
           </button>
           <button type="button" class="action" onClick={props.onToggleAudio}>

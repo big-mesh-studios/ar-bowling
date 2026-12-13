@@ -19,6 +19,7 @@ import {
   CircleGeometry,
   Color,
   CylinderGeometry,
+  DataTexture,
   DirectionalLight,
   Group,
   InstancedMesh,
@@ -36,7 +37,12 @@ import { texture, uv } from "@random-mesh/rmsl";
 import { PIN_HEIGHT, PIN_SPOTS } from "@ar-bowling/engine";
 import { createPinGeometry, createPinMaterial } from "./pin-render";
 import { createGutterGeometry } from "./gutter-geometry";
-import { makeSignTexture, makeWoodTexture } from "./alley-textures";
+import {
+  APPROACH_WOOD_OPTIONS,
+  LANE_WOOD_OPTIONS,
+  makeSignTexture,
+  makeWoodTexture,
+} from "./alley-textures";
 import {
   ADDRESS_Z,
   APPROACH_LENGTH,
@@ -153,24 +159,54 @@ function plane(
   return mesh;
 }
 
+/**
+ * Materials are cached by their specification. RMSL keys its compiled program
+ * by material instance, so a fresh `MeshStandardMaterial` per neon strip or
+ * metal rail means a fresh shader compile per strip — hundreds of them in this
+ * alley. Sharing the ones with identical colour and finish keeps the bank's
+ * look while cutting the first-frame compile from minutes to seconds.
+ */
+const glowCache = new Map<string, MeshBasicMaterial>();
+const metalCache = new Map<string, MeshStandardMaterial>();
+const darkCache = new Map<string, MeshStandardMaterial>();
+
 function glow(color: number, opacity = 1): MeshBasicMaterial {
-  return new MeshBasicMaterial({ color, transparent: opacity < 1, opacity });
+  const key = `${color}:${opacity}`;
+  const cached = glowCache.get(key);
+  if (cached !== undefined) return cached;
+  const material = new MeshBasicMaterial({
+    color,
+    transparent: opacity < 1,
+    opacity,
+  });
+  glowCache.set(key, material);
+  return material;
 }
 
 function metal(color = 0x1a2232, roughness = 0.35): MeshStandardMaterial {
-  return new MeshStandardMaterial({
+  const key = `${color}:${roughness}`;
+  const cached = metalCache.get(key);
+  if (cached !== undefined) return cached;
+  const material = new MeshStandardMaterial({
     color,
     roughness,
     metalness: 0.72,
   });
+  metalCache.set(key, material);
+  return material;
 }
 
 function dark(color = 0x090b14, roughness = 0.85): MeshStandardMaterial {
-  return new MeshStandardMaterial({
+  const key = `${color}:${roughness}`;
+  const cached = darkCache.get(key);
+  if (cached !== undefined) return cached;
+  const material = new MeshStandardMaterial({
     color,
     roughness,
     metalness: 0.15,
   });
+  darkCache.set(key, material);
+  return material;
 }
 
 const smoothstep = (t: number): number => {
@@ -204,8 +240,26 @@ class PinSetter {
     const postX = LANE_HALF_WIDTH + 0.05;
     box(this.group, 0.08, 3.05, 0.1, frame, -postX, 1.5, PIN_DECK_END - 0.07);
     box(this.group, 0.08, 3.05, 0.1, frame, postX, 1.5, PIN_DECK_END - 0.07);
-    box(this.group, postX * 2 + 0.1, 0.11, 0.13, frame, 0, 3.02, PIN_DECK_END - 0.07);
-    box(this.group, postX * 2 - 0.1, 0.02, 0.03, trim, 0, 2.955, PIN_DECK_END - 0.02);
+    box(
+      this.group,
+      postX * 2 + 0.1,
+      0.11,
+      0.13,
+      frame,
+      0,
+      3.02,
+      PIN_DECK_END - 0.07,
+    );
+    box(
+      this.group,
+      postX * 2 - 0.1,
+      0.02,
+      0.03,
+      trim,
+      0,
+      2.955,
+      PIN_DECK_END - 0.02,
+    );
 
     // Carriage that carries the pin gripper down onto the deck.
     const carriageBody = box(
@@ -221,28 +275,37 @@ class PinSetter {
     void carriageBody;
     box(this.carriage, 0.94, 0.02, 0.2, warm, 0, -0.14, 0);
     for (const x of [-0.3, 0, 0.3]) {
-      box(
-        this.carriage,
-        0.07,
-        0.11,
-        0.075,
-        metal(0x0d1220, 0.45),
-        x,
-        -0.22,
-        0,
-      );
+      box(this.carriage, 0.07, 0.11, 0.075, metal(0x0d1220, 0.45), x, -0.22, 0);
     }
     this.carriage.position.set(0, 2.3, PIN_DECK_END + 0.12);
     this.group.add(this.carriage);
 
     // A pair of thin cables from the beam to the carriage.
     const cable = glow(0x9fb4d6, 0.55);
-    box(this.group, 0.012, 0.74, 0.012, cable, -0.34, 2.66, PIN_DECK_END + 0.12);
+    box(
+      this.group,
+      0.012,
+      0.74,
+      0.012,
+      cable,
+      -0.34,
+      2.66,
+      PIN_DECK_END + 0.12,
+    );
     box(this.group, 0.012, 0.74, 0.012, cable, 0.34, 2.66, PIN_DECK_END + 0.12);
 
     // Sweep rake. It lives just above the standing pins and slides forward
     // when a rack is swept.
-    box(this.rake, LANE_WIDTH + 0.06, 0.07, 0.07, metal(0x20293b, 0.35), 0, 0, 0);
+    box(
+      this.rake,
+      LANE_WIDTH + 0.06,
+      0.07,
+      0.07,
+      metal(0x20293b, 0.35),
+      0,
+      0,
+      0,
+    );
     box(this.rake, LANE_WIDTH + 0.05, 0.018, 0.022, trim, 0, 0.045, 0);
     box(this.rake, 0.05, 0.28, 0.07, metal(0x121827, 0.4), -0.58, 0.12, 0);
     box(this.rake, 0.05, 0.28, 0.07, metal(0x121827, 0.4), 0.58, 0.12, 0);
@@ -250,8 +313,26 @@ class PinSetter {
     this.group.add(this.rake);
 
     // Little status lamps on the beam.
-    box(this.group, 0.08, 0.035, 0.025, glow(0x22ff88), -0.65, 3.13, PIN_DECK_END - 0.01);
-    box(this.group, 0.08, 0.035, 0.025, glow(0xff3355), 0.65, 3.13, PIN_DECK_END - 0.01);
+    box(
+      this.group,
+      0.08,
+      0.035,
+      0.025,
+      glow(0x22ff88),
+      -0.65,
+      3.13,
+      PIN_DECK_END - 0.01,
+    );
+    box(
+      this.group,
+      0.08,
+      0.035,
+      0.025,
+      glow(0xff3355),
+      0.65,
+      3.13,
+      PIN_DECK_END - 0.01,
+    );
   }
 
   cycle(): void {
@@ -295,6 +376,12 @@ class PinSetter {
 // The alley
 // ---------------------------------------------------------------------------
 
+export interface AlleyAssets {
+  readonly laneWood: DataTexture;
+  readonly approachWood: DataTexture;
+  readonly pinGeometry: BufferGeometry;
+}
+
 export class Alley {
   readonly group = new Group();
   private readonly setter: PinSetter;
@@ -304,28 +391,16 @@ export class Alley {
   private readonly dressingPinPositions: { x: number; y: number; z: number }[] =
     [];
 
-  constructor() {
+  constructor(assets?: AlleyAssets) {
     this.group.name = "neon-lanes-alley";
     // The bank is laid out symmetrically; shift it so the live lane (one of
     // the two middle lanes) lines up with the physics lane at x = 0.
     this.group.position.x = LANE_PITCH / 2;
     this.buildLighting();
 
-    const laneWood = makeWoodTexture({
-      seed: 2026,
-      boards: 38,
-      dark: [0.16, 0.09, 0.05],
-      light: [0.62, 0.36, 0.19],
-      brightness: 1.15,
-    });
-    const approachWood = makeWoodTexture({
-      seed: 881,
-      boards: 26,
-      dark: [0.09, 0.065, 0.05],
-      light: [0.34, 0.24, 0.16],
-      brightness: 0.95,
-      height: 512,
-    });
+    const laneWood = assets?.laneWood ?? makeWoodTexture(LANE_WOOD_OPTIONS);
+    const approachWood =
+      assets?.approachWood ?? makeWoodTexture(APPROACH_WOOD_OPTIONS);
     this.textures.push(laneWood, approachWood);
 
     const laneMaterial = new MeshStandardMaterial({
@@ -337,7 +412,10 @@ export class Alley {
       emissive: 0x150a05,
     });
     laneMaterial.colorNode = (builder) =>
-      texture(builder.sampler("laneWood", () => laneWood), uv()).xyz;
+      texture(
+        builder.sampler("laneWood", () => laneWood),
+        uv(),
+      ).xyz;
     const approachMaterial = new MeshStandardMaterial({
       color: 0xffffff,
       roughness: 0.5,
@@ -345,7 +423,10 @@ export class Alley {
       emissive: 0x0e0806,
     });
     approachMaterial.colorNode = (builder) =>
-      texture(builder.sampler("approachWood", () => approachWood), uv()).xyz;
+      texture(
+        builder.sampler("approachWood", () => approachWood),
+        uv(),
+      ).xyz;
 
     const laneLength = Math.abs(PIN_DECK_END);
     const laneSlab = new BoxGeometry(LANE_WIDTH + 0.05, 0.14, laneLength);
@@ -383,9 +464,10 @@ export class Alley {
       -0.15 + approachDepth / 2,
     );
 
-    const pinGeometry = createPinGeometry();
+    const pinGeometry = assets?.pinGeometry ?? createPinGeometry();
     const pinMaterial = createPinMaterial();
-    this.geometries.push(pinGeometry);
+    // The playable pins also use this geometry; the caller owns it then.
+    if (assets?.pinGeometry === undefined) this.geometries.push(pinGeometry);
 
     for (let laneIndex = 0; laneIndex < LANE_CENTRES.length; laneIndex++) {
       const centre = LANE_CENTRES[laneIndex]!;
@@ -469,19 +551,20 @@ export class Alley {
     warm.position.set(-6, 8, 8);
     this.group.add(warm);
 
-    const points: readonly [number, number, number, number, number, number][] = [
-      // x, y, z, colour, intensity, distance
-      [0, 3.6, 3.2, NEON.warmWhite, 5, 9],
-      [0, 3.5, -5.2, 0x9fc4ff, 20, 18],
-      [-2.4, 3.3, -9.4, NEON.neonPink, 18, 16],
-      [2.4, 3.3, -9.4, NEON.aqua, 18, 16],
-      // Broad fills reach the outer lanes in the much wider ten-lane bank.
-      [-9.4, 3.4, -5.0, NEON.aqua, 22, 22],
-      [9.4, 3.4, -5.0, NEON.neonPink, 22, 22],
-      [0, 2.7, PIN_DECK_END + 1.2, NEON.warmWhite, 18, 13],
-      [0, 3.0, PIN_DECK_END - 1.8, NEON.violet, 12, 14],
-      [1.6, 1.35, 4.6, NEON.electricBlue, 2.4, 6],
-    ];
+    const points: readonly [number, number, number, number, number, number][] =
+      [
+        // x, y, z, colour, intensity, distance
+        [0, 3.6, 3.2, NEON.warmWhite, 5, 9],
+        [0, 3.5, -5.2, 0x9fc4ff, 20, 18],
+        [-2.4, 3.3, -9.4, NEON.neonPink, 18, 16],
+        [2.4, 3.3, -9.4, NEON.aqua, 18, 16],
+        // Broad fills reach the outer lanes in the much wider ten-lane bank.
+        [-9.4, 3.4, -5.0, NEON.aqua, 22, 22],
+        [9.4, 3.4, -5.0, NEON.neonPink, 22, 22],
+        [0, 2.7, PIN_DECK_END + 1.2, NEON.warmWhite, 18, 13],
+        [0, 3.0, PIN_DECK_END - 1.8, NEON.violet, 12, 14],
+        [1.6, 1.35, 4.6, NEON.electricBlue, 2.4, 6],
+      ];
     for (const [x, y, z, colour, intensity, distance] of points) {
       const light = new PointLight(colour, intensity, distance, 1.7);
       light.position.set(x, y, z);
@@ -527,7 +610,16 @@ export class Alley {
 
     // Lane markings: foul line, dots, arrows and a lit pin-deck border.
     const inlay = glow(0x9fe7ff, 0.9);
-    box(this.group, LANE_WIDTH, 0.006, 0.045, glow(NEON.neonPink), centre, 0.008, -0.02);
+    box(
+      this.group,
+      LANE_WIDTH,
+      0.006,
+      0.045,
+      glow(NEON.neonPink),
+      centre,
+      0.008,
+      -0.02,
+    );
     // Locator dots down the lane.
     for (let index = -2; index <= 2; index++) {
       box(
@@ -576,7 +668,10 @@ export class Alley {
       transparent: true,
       opacity: 0.42,
     });
-    const deckPlane = makePlaneGeometry(LANE_WIDTH + 0.1, PIN_DECK_DEPTH + 0.12);
+    const deckPlane = makePlaneGeometry(
+      LANE_WIDTH + 0.1,
+      PIN_DECK_DEPTH + 0.12,
+    );
     const deck = new Mesh(deckPlane, deckTint);
     deck.position.set(
       centre,
@@ -688,7 +783,16 @@ export class Alley {
       const x = (index - count / 2 + 0.5) * LANE_PITCH;
       const accent = LANE_ACCENTS[index % LANE_ACCENTS.length]!;
       box(this.group, 0.16, 0.09, length, rail, x, 0.045, PIN_DECK_END / 2);
-      box(this.group, 0.03, 0.008, length, glow(accent), x, 0.094, PIN_DECK_END / 2);
+      box(
+        this.group,
+        0.03,
+        0.008,
+        length,
+        glow(accent),
+        x,
+        0.094,
+        PIN_DECK_END / 2,
+      );
     }
   }
 
@@ -702,7 +806,16 @@ export class Alley {
       const accent = LANE_ACCENTS[index % LANE_ACCENTS.length]!;
       const width = LANE_PITCH - 0.22;
       box(this.group, width, 2.25, 0.14, panelMaterial, centre, 2.24, maskZ);
-      box(this.group, width - 0.06, 0.025, 0.17, glow(accent), centre, 1.14, maskZ);
+      box(
+        this.group,
+        width - 0.06,
+        0.025,
+        0.17,
+        glow(accent),
+        centre,
+        1.14,
+        maskZ,
+      );
       box(
         this.group,
         width - 0.06,
@@ -838,9 +951,7 @@ export class Alley {
       // Acoustic / sponsor panels break up the long black wall.
       for (let z = HALL_FRONT_Z - 2; z > HALL_BACK_Z + 1; z -= 4.1) {
         const accent =
-          LANE_ACCENTS[
-            Math.abs(Math.round(z)) % LANE_ACCENTS.length
-          ]!;
+          LANE_ACCENTS[Math.abs(Math.round(z)) % LANE_ACCENTS.length]!;
         box(
           this.group,
           0.06,
@@ -1083,13 +1194,17 @@ export class Alley {
         new CylinderGeometry(0.025, 0.025, 2.1, 8),
         glow(side < 0 ? NEON.neonPink : NEON.aqua),
       );
-      ring.position.set(side * 3.25, 3.3, PIN_DECK_END - BACK_WALL_MARGIN - 0.5);
+      ring.position.set(
+        side * 3.25,
+        3.3,
+        PIN_DECK_END - BACK_WALL_MARGIN - 0.5,
+      );
       this.group.add(ring);
     }
   }
 }
 
 /** Build the alley dressing. */
-export function buildAlley(): Alley {
-  return new Alley();
+export function buildAlley(assets?: AlleyAssets): Alley {
+  return new Alley(assets);
 }

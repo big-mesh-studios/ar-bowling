@@ -21,6 +21,7 @@ import { Brush, Evaluator, SUBTRACTION } from "@random-mesh/rmsl-bvh-csg";
 import { texture, uv, vec3 } from "@random-mesh/rmsl";
 import { swirlyPixels } from "@ar-bowling/geometry";
 import { Quaternion, Vector3D } from "./rig/math";
+import type { TextureData } from "./asset-protocol";
 
 export const BALL_RENDER_RADIUS = 0.109;
 
@@ -91,28 +92,44 @@ export function ballWithFingerHoles(
 }
 
 /** Swirly procedural texture shared by all balls; tinted per material. */
+export const SWIRL_OPTIONS = {
+  width: 256,
+  height: 128,
+  seed: 2026,
+  hue: 215,
+  swirlStrength: 30,
+  scale: 3.4,
+  sparkle: 0.4,
+} as const;
+
 let sharedSwirlTexture: DataTexture | undefined;
 
 export function swirlTexture(): DataTexture {
   if (sharedSwirlTexture === undefined) {
-    const width = 256;
-    const height = 128;
-    const pixels = swirlyPixels({
-      width,
-      height,
-      seed: 2026,
-      hue: 215,
-      swirlStrength: 30,
-      scale: 3.4,
-      sparkle: 0.4,
-    });
-    sharedSwirlTexture = new DataTexture(pixels, width, height);
+    const pixels = swirlyPixels(SWIRL_OPTIONS);
+    sharedSwirlTexture = new DataTexture(
+      pixels,
+      SWIRL_OPTIONS.width,
+      SWIRL_OPTIONS.height,
+    );
   }
   return sharedSwirlTexture;
 }
 
+/** The swirl pixels alone, for the asset worker. */
+export function swirlPixels(): TextureData {
+  return {
+    pixels: swirlyPixels(SWIRL_OPTIONS),
+    width: SWIRL_OPTIONS.width,
+    height: SWIRL_OPTIONS.height,
+  };
+}
+
 /** Swirly, lit per-player ball material. `tint` multiplies the swirl. */
-export function ballMaterial(tint: number | string): MeshStandardMaterial {
+export function ballMaterial(
+  tint: number | string,
+  swirl: DataTexture = swirlTexture(),
+): MeshStandardMaterial {
   const material = new MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.32,
@@ -121,9 +138,10 @@ export function ballMaterial(tint: number | string): MeshStandardMaterial {
   // Replace albedo with sampled swirl, tinted per player.
   const [tr, tg, tb] = parseColor(tint);
   material.colorNode = (b) =>
-    texture(b.sampler("ballSwirl", swirlTexture), uv()).xyz.mul(
-      vec3(tr, tg, tb),
-    );
+    texture(
+      b.sampler("ballSwirl", () => swirl),
+      uv(),
+    ).xyz.mul(vec3(tr, tg, tb));
   return material;
 }
 

@@ -12,10 +12,23 @@ import {
   manualOverchargeFor,
   manualPowerFor,
 } from "./game/manual-power";
+import { primeAudio } from "./game/audio";
+import type {
+  AssetRequest,
+  AssetResponse,
+  BakedAssets,
+} from "./game/asset-protocol";
 import { BowlingVisionTracker } from "./vision/tracker";
 import { shuffleFromPose, type PoseThrowEvent } from "@ar-bowling/vision";
 import { Hud } from "./ui/Hud";
+import { LoadingScreen } from "./ui/LoadingScreen";
 import { SetupScreen } from "./ui/SetupScreen";
+import { Console } from "./ui/Console";
+import {
+  createBowlingCommands,
+  type ResolutionControl,
+} from "./ui/console-commands";
+import { fullscreen } from "./ui/fullscreen";
 import { showToast, updateHud } from "./ui/state";
 
 let charging = false;
@@ -96,6 +109,7 @@ function releaseCharge(
 
 export default function App() {
   const [started, setStarted] = createSignal(false);
+  const [loading, setLoading] = createSignal(false);
   const [sessionPlayers, setSessionPlayers] = createSignal<BowlingPlayer[]>([]);
   const [bootError, setBootError] = createSignal<string | null>(null);
   const [webcamOn, setWebcamOn] = createSignal(false);
@@ -107,6 +121,31 @@ export default function App() {
   let disposed = false;
   let poseAimEnabled = false;
   let poseShuffleEnabled = false;
+
+  let worker: Worker | undefined;
+  let assets: BakedAssets | undefined;
+  let assetsPromise: Promise<BakedAssets> | undefined;
+  let resolveAssets: ((assets: BakedAssets) => void) | undefined;
+  let rejectAssets: ((error: Error) => void) | undefined;
+
+  // The console exists before the world does, so it reaches through a proxy
+  // rather than taking a controller that is not there yet.
+  const resolutionControl: ResolutionControl = {
+    get scale() {
+      return world?.resolutionControl.scale ?? 1;
+    },
+    describe: () =>
+      world?.resolutionControl.describe() ?? "resolution: still loading",
+    setAuto: () => world?.resolutionControl.setAuto() ?? "still loading",
+    setFixed: (scale) =>
+      world?.resolutionControl.setFixed(scale) ?? "still loading",
+  };
+  const commands = createBowlingCommands(resolutionControl, fullscreen);
+
+  const afterPaint = (): Promise<void> =>
+    new Promise((resolve) => {
+      requestAnimationFrame(() => setTimeout(resolve, 0));
+    });
 
   const handlePoseEvent = (event: PoseThrowEvent): void => {
     if (world === undefined || world.currentMode !== "address") return;
@@ -137,36 +176,88 @@ export default function App() {
     }
   };
 
-  const startWorld = (players: BowlingPlayer[]): void => {
-    if (disposed || world !== undefined) return;
-    if (canvas === undefined) {
-      setBootError("The WebGL canvas was not mounted.");
-      return;
-    }
+  const installInput = (): void => {
+    if (canvas === undefined || deleteInput !== undefined) return;
+    deleteInput = createBowlingInput(canvas, {
+      onChargeStart: () => startCharge(),
+      onChargeRelease: () => releaseCharge(),
+      onChargeCancel: () => cancelCharge(),
+      onAim: (direction) => world?.nudgeAim(direction),
+      onShuffle: (direction) => world?.nudgeLanePosition(direction),
+      onHook: (direction) => world?.nudgeHook(direction),
+      onOrbit: (dx, dy) => world?.orbitCamera(dx, dy),
+      onZoom: (delta) => world?.zoomCamera(delta),
+      onCycleCamera: () => world?.cycleCamera(),
+      onToggleAudio: () => {
+        world?.toggleAudio();
+      },
+      canCharge: () => world?.canThrow ?? false,
+    });
+  };
+
+  const enterGame = async (players: BowlingPlayer[]): Promise<void> => {
+    if (disposed || world !== undefined || canvas === undefined) return;
     try {
-      world = new BowlingWorld(canvas, players);
+      // Let the loading screen paint before either the worker result is
+      // wrapped or the world is assembled.
+      await afterPaint();
+      const baked = assets ?? (await assetsPromise);
+      if (disposed || baked === undefined) return;
+
+      updateHud({
+        loadingPhase: "Building the alley",
+        loadingDetail: "Assembling the ten-lane bank",
+        loadingProgress: 0.96,
+        ready: true,
+      });
+      await afterPaint();
+      if (disposed) return;
+
+      world = new BowlingWorld(canvas, players, baked);
       worldRef = world;
-      world.startAudio(); // inside the Start gesture
+      updateHud({
+        loadingPhase: "Warming up the shaders",
+        loadingDetail: "Compiling the first materials",
+        loadingProgress: 0.96,
+        ready: true,
+      });
+      await afterPaint();
+      if (disposed) return;
+
+      // Compile materials in batches, yielding between them; this is what keeps
+      // the loading bar alive on a machine with a cold shader cache.
+      await world.warmShaders((done, total) => {
+        updateHud({
+          loadingProgress: 0.96 + 0.03 * (done / total),
+          loadingDetail: `${done} of ${total} materials`,
+        });
+      });
+      if (disposed) return;
+
+      updateHud({
+        loadingPhase: "Drawing the first frame",
+        loadingDetail: "Presenting the alley",
+        loadingProgress: 0.99,
+        ready: true,
+      });
+      world.start();
+
+      // Stay on the loading bar until WebGL has actually drawn the first
+      // frame; shader compilation happens inside that draw.
+      await world.firstFrame;
+      if (disposed) return;
+
+      // The AudioContext was already created and resumed inside the click;
+      // this only starts the sounds.
+      world.startAudio();
       setSessionPlayers(players);
       setStarted(true);
+      setLoading(false);
+      updateHud({ loading: false, loadingProgress: 1, ready: false });
       showToast("Raise your shot! Hold to charge, release to bowl.", "info");
-
-      deleteInput = createBowlingInput(canvas, {
-        onChargeStart: () => startCharge(),
-        onChargeRelease: () => releaseCharge(),
-        onChargeCancel: () => cancelCharge(),
-        onAim: (direction) => world?.nudgeAim(direction),
-        onShuffle: (direction) => world?.nudgeLanePosition(direction),
-        onHook: (direction) => world?.nudgeHook(direction),
-        onOrbit: (dx, dy) => world?.orbitCamera(dx, dy),
-        onZoom: (delta) => world?.zoomCamera(delta),
-        onCycleCamera: () => world?.cycleCamera(),
-        onToggleAudio: () => {
-          world?.toggleAudio();
-        },
-        canCharge: () => world?.canThrow ?? false,
-      });
+      installInput();
     } catch (error) {
+      setLoading(false);
       setBootError(
         `Could not create the WebGL world: ${
           error instanceof Error ? error.message : String(error)
@@ -175,7 +266,98 @@ export default function App() {
     }
   };
 
+  const startWorld = (players: BowlingPlayer[]): void => {
+    if (disposed || world !== undefined) return;
+    if (canvas === undefined) {
+      setBootError("The WebGL canvas was not mounted.");
+      return;
+    }
+
+    // The click is the only chance to create/resume the audio context on
+    // browsers that enforce a gesture; the world itself waits for a paint.
+    primeAudio();
+    setStarted(true);
+    setLoading(true);
+    updateHud({
+      loading: true,
+      loadingProgress: 0.01,
+      loadingPhase: "Preparing the lanes",
+      loadingDetail: "Starting the asset worker",
+      ready: false,
+    });
+    requestAnimationFrame(() => {
+      void enterGame(players);
+    });
+  };
+
   onSettled(() => {
+    // Start baking immediately, while the player fills in the setup screen.
+    // If they click Start before it finishes, the loading screen shows the
+    // worker's progress rather than freezing the page.
+    assetsPromise = new Promise<BakedAssets>((resolve, reject) => {
+      resolveAssets = resolve;
+      rejectAssets = reject;
+    });
+    // The start handler may never run (the player just closes the tab); keep
+    // the rejection from surfacing as an unhandled promise.
+    void assetsPromise.catch(() => undefined);
+
+    try {
+      worker = new Worker(new URL("./game/asset-worker.ts", import.meta.url), {
+        type: "module",
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      rejectAssets?.(new Error(message));
+      setBootError(`Could not start the asset worker: ${message}`);
+    }
+
+    if (worker !== undefined) {
+      worker.onmessage = (event: MessageEvent<AssetResponse>) => {
+        const message = event.data;
+        if (message.type === "progress") {
+          updateHud({
+            loadingProgress: Math.min(0.95, message.value * 0.95),
+            loadingPhase: message.phase,
+            loadingDetail: message.detail,
+          });
+          return;
+        }
+        if (message.type === "done") {
+          assets = message.assets;
+          resolveAssets?.(message.assets);
+          resolveAssets = undefined;
+          rejectAssets = undefined;
+          worker?.terminate();
+          worker = undefined;
+          updateHud({
+            loadingProgress: 0.95,
+            loadingPhase: "Lane ready",
+            loadingDetail: "Waiting for the first frame",
+            ready: true,
+          });
+          return;
+        }
+        const error = new Error(message.message);
+        rejectAssets?.(error);
+        resolveAssets = undefined;
+        rejectAssets = undefined;
+        worker?.terminate();
+        worker = undefined;
+        setBootError(`Could not bake the lane assets: ${message.message}`);
+      };
+
+      worker.onerror = (event) => {
+        const error = new Error(event.message || "The asset worker crashed.");
+        rejectAssets?.(error);
+        resolveAssets = undefined;
+        rejectAssets = undefined;
+        setBootError(error.message);
+      };
+
+      worker.postMessage({ type: "bake" } satisfies AssetRequest);
+    }
+
     tracker = new BowlingVisionTracker({
       onStats: (stats) => {
         if (disposed) return;
@@ -219,6 +401,8 @@ export default function App() {
       deleteInput?.();
       tracker?.dispose();
       tracker = undefined;
+      worker?.terminate();
+      worker = undefined;
       world?.dispose();
       world = undefined;
       worldRef = undefined;
@@ -234,7 +418,11 @@ export default function App() {
         <SetupScreen onStart={startWorld} />
       </Show>
 
-      <Show when={started()}>
+      <Show when={started() && loading()}>
+        <LoadingScreen />
+      </Show>
+
+      <Show when={started() && !loading()}>
         <Hud
           onAim={(direction) => world?.nudgeAim(direction)}
           onShuffle={(direction) => world?.nudgeLanePosition(direction)}
@@ -273,6 +461,8 @@ export default function App() {
           videoElement={() => tracker?.videoElement}
         />
       </Show>
+
+      <Console commander={commands} />
 
       <Show when={bootError()}>
         {(error) => (

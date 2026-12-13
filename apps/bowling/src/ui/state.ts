@@ -55,6 +55,13 @@ export interface HudState {
   readonly toast: ToastMessage | null;
   readonly final: boolean;
   readonly fps: number;
+
+  /** Asset baking / world construction progress, shown after Start. */
+  readonly loading: boolean;
+  readonly loadingProgress: number;
+  readonly loadingPhase: string;
+  readonly loadingDetail: string;
+  readonly ready: boolean;
 }
 
 const initialHud = (): HudState => ({
@@ -87,6 +94,11 @@ const initialHud = (): HudState => ({
   toast: null,
   final: false,
   fps: 0,
+  loading: false,
+  loadingProgress: 0,
+  loadingPhase: "Preparing the lanes",
+  loadingDetail: "Warming up the geometry",
+  ready: false,
 });
 
 const [hudSignal, setHudSignal] = createSignal<HudState>(initialHud());
