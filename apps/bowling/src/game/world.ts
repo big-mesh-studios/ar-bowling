@@ -187,7 +187,8 @@ export class BowlingWorld {
     this.bowler = new Bowler(playerColour);
     scene.add(this.bowler.root);
 
-    // One compiled program per shader instead of one per decorated mesh.
+    // One material per distinct surface, so equal surfaces upload their
+    // uniforms once; RMSL shares the compiled program across them.
     sharePlainMaterials(scene);
     mergeStaticMeshes(this.alley.group, {
       skip: (object) => object.name === "pin-setter",

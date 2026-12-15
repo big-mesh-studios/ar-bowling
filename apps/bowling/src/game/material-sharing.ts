@@ -1,22 +1,21 @@
 /**
- * Collapses the scene's plain materials onto a handful of shared instances.
+ * Collapses the scene's plain materials onto one shared instance per surface.
  *
- * RMSL caches a compiled program per material, not per shader, so a scene that
- * gives every neon strip its own `MeshBasicMaterial` asks the driver to
- * compile a separate program for each one. The alley has hundreds of meshes
- * and close to a hundred materials, which turns the first render into a
- * multi-second (sometimes much longer) synchronous shader compile.
+ * RMSL shares a compiled program across materials whose graphs agree, so the
+ * scene no longer needs one material per mesh to keep the driver's compile
+ * count down. What it does still want is one material per *surface*: two
+ * materials with the same values would upload the same uniforms twice, and a
+ * material's uniforms are now uploaded once per material and frame. So this
+ * keys a shared material by its full surface — colour, opacity, side,
+ * roughness, metalness, emissive, texture, depth and blend state — and bakes
+ * those values in when it makes it.
  *
- * The renderer uploads a material's uniforms immediately after calling the
- * mesh's `onBeforeRender`, so a shared material can carry a different colour,
- * opacity, roughness, side and texture per draw. This rewrites the plain
- * materials to do exactly that, leaving the genuinely custom ones — the wood
- * lane and ball, whose `colorNode` graphs sample their own textures — alone.
+ * This leaves the genuinely custom materials — the wood lane and ball, whose
+ * `colorNode` graphs sample their own textures — alone.
  */
 
 import {
   Blending,
-  DataTexture,
   Mesh,
   MeshBasicMaterial,
   MeshLambertMaterial,
@@ -43,12 +42,6 @@ interface Surface {
 
 type SharedKind = "basic" | "basic-mapped" | "lambert" | "standard";
 
-const whiteTexture = new DataTexture(
-  new Uint8Array([255, 255, 255, 255]),
-  1,
-  1,
-);
-
 const sharedMaterials = new Map<
   string,
   MeshBasicMaterial | MeshLambertMaterial | MeshStandardMaterial
@@ -65,38 +58,6 @@ const mapIdOf = (map: Texture | null): string => {
     mapIds.set(object, id);
   }
   return String(id);
-};
-
-const sharedFor = (kind: SharedKind, transparent: boolean): Material => {
-  const key = `${kind}:${transparent ? "transparent" : "opaque"}`;
-  const existing = sharedMaterials.get(key);
-  if (existing !== undefined) return existing;
-
-  let material: MeshBasicMaterial | MeshLambertMaterial | MeshStandardMaterial;
-  if (kind === "standard") {
-    material = new MeshStandardMaterial({
-      color: 0xffffff,
-      transparent,
-      roughness: 0.5,
-      metalness: 0.5,
-    });
-  } else if (kind === "lambert") {
-    material = new MeshLambertMaterial({
-      color: 0xffffff,
-      transparent,
-      emissive: 0x000000,
-    });
-  } else {
-    material = new MeshBasicMaterial({
-      color: 0xffffff,
-      transparent,
-      // The mapped variant has to be constructed with a sampler so the
-      // program contains one; draws then swap in the mesh's real texture.
-      map: kind === "basic-mapped" ? whiteTexture : null,
-    });
-  }
-  sharedMaterials.set(key, material);
-  return material;
 };
 
 const hasCustomGraph = (material: NodeMaterial): boolean =>
@@ -191,6 +152,31 @@ const surfaceKeyOf = (
     surface.blending,
   ].join("|");
 
+/**
+ * The one material of `kind` that draws `surface`, made with the surface's
+ * values on first use. Materials are shared only when every value agrees, so a
+ * shared instance never has to be rewritten between draws — a material's
+ * uniforms are uploaded once per material and frame.
+ */
+const sharedFor = (
+  kind: SharedKind,
+  transparent: boolean,
+  surface: Surface,
+): Material => {
+  const key = surfaceKeyOf(kind, transparent, surface);
+  const existing = sharedMaterials.get(key);
+  if (existing !== undefined) return existing;
+
+  let material: MeshBasicMaterial | MeshLambertMaterial | MeshStandardMaterial;
+  if (kind === "standard") material = new MeshStandardMaterial({ transparent });
+  else if (kind === "lambert")
+    material = new MeshLambertMaterial({ transparent });
+  else material = new MeshBasicMaterial({ transparent });
+  applySurface(material, surface);
+  sharedMaterials.set(key, material);
+  return material;
+};
+
 export interface MergeSurfaceInfo {
   key: string;
   surface: Surface;
@@ -211,11 +197,18 @@ export const setMergeSurfaceInfo = (
 };
 
 /**
- * Replaces every plain basic/standard material in the tree with a shared one,
- * preserving its per-draw appearance via `onBeforeRender`.
+ * Replaces every plain material in the tree with the shared material of its
+ * surface, and records that surface so static meshes of equal surfaces can be
+ * merged. A material's uniforms upload once per material and frame, so a mesh
+ * never rewrites its material between draws.
  */
 export const sharePlainMaterials = (root: Object3D): void => {
-  const rewrites: { mesh: Mesh; shared: Material; surface: Surface }[] = [];
+  const rewrites: {
+    mesh: Mesh;
+    shared: Material;
+    surface: Surface;
+    key: string;
+  }[] = [];
 
   root.traverse((object) => {
     if (!object.isMesh) return;
@@ -240,34 +233,20 @@ export const sharePlainMaterials = (root: Object3D): void => {
       : lambert
         ? "lambert"
         : "standard";
+    const surface = surfaceOf(material);
 
     rewrites.push({
       mesh,
-      shared: sharedFor(kind, material.transparent),
-      surface: surfaceOf(material),
+      shared: sharedFor(kind, material.transparent, surface),
+      surface,
+      key: surfaceKeyOf(kind, material.transparent, surface),
     });
   });
 
   // Applied afterwards so toggling visibility and materials during the
   // traversal cannot disturb the walk.
-  for (const { mesh, shared, surface } of rewrites) {
-    const kind: SharedKind = asBasic(shared)
-      ? (shared as MeshBasicMaterial).map !== null
-        ? "basic-mapped"
-        : "basic"
-      : asLambert(shared)
-        ? "lambert"
-        : "standard";
-    mergeInfo.set(mesh, {
-      key: surfaceKeyOf(kind, shared.transparent, surface),
-      surface,
-      material: shared,
-    });
-    const previous = mesh.onBeforeRender;
-    mesh.onBeforeRender = (renderer, scene, camera) => {
-      applySurface(shared, surface);
-      previous?.(renderer, scene, camera);
-    };
+  for (const { mesh, shared, surface, key } of rewrites) {
+    mergeInfo.set(mesh, { key, surface, material: shared });
     mesh.material = shared;
   }
 };
